@@ -142,6 +142,24 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
     --input-price 8 --cache-hit-price 2 --output-price 28
   ```
 
+收益测算常用参数（同时支持 CLI 参数、环境变量及 `configs/.env`，优先级 `CLI > 环境变量 > .env`）：
+
+| CLI 参数 | 环境变量 | 说明 | 默认值 |
+|---|---|---|---|
+| `--monthly-cost` | `MONTHLY_COST` | 单台月租金（元/台·月，如 `50000` = 5 万元/月，>0 时优先于卡时价） | `0` |
+| `--gpu-hourly-usd` | `GPU_HOURLY_USD` | 单卡小时价（美元/卡·小时，未设 `MONTHLY_COST` 时生效） | `0` |
+| `--usd-cny-rate` | `USD_CNY_RATE` | 人民币/美元汇率 | `6.69` |
+| `--gpu-count` | `GPU_COUNT` | 每台卡数（用于计算单卡月租金与单卡月利润） | `8` |
+| `--machine-name` | `MACHINE_NAME` | 机型名称（展示在报告标题，如 `B300` / `RTX-PRO-6000`） | `<N>卡单机` |
+| `--input-price` | `INPUT_PRICE` | 输入（未命中）官方单价（元/百万 token；不填则按模型名查内置价目表） | 按模型预设 |
+| `--cache-hit-price` | `CACHE_HIT_PRICE` | 缓存命中官方单价（元/百万 token） | 按模型预设 |
+| `--output-price` | `OUTPUT_PRICE` | 输出官方单价（元/百万 token） | 按模型预设 |
+| `--cache-hit-rate-override` | `CACHE_HIT_RATE_OVERRIDE` | 网关不返回 `cached_tokens` 时手动指定命中率口径（如 `0.859` 或 `85.9%`） | 取实测值 |
+| `--rev-bucket` / `--rev-parallel` | `REV_BUCKET` / `REV_PARALLEL` | 指定取哪一档位×并发作为收益基点 | 自动选成功率≥99%最高 QPS 点 |
+| `--load-rates` / `--discounts` | `REVENUE_LOAD_RATES` / `REVENUE_DISCOUNTS` | 自定义负载率列与折扣行 | `20%~60%` / `1~10 折` |
+
+> 完整计算公式（会话轮次反推、5m/1h 缓存写入价、保本折数、保本负载率）与内置模型价格预设表详见 [`thvv/perf/README.md`](./thvv/perf/README.md#单机收益成本与保本折数测算calc_revenuepy)。
+
 ### 默认全量性能压测矩阵与常用参数
 
 `bench-all` 默认跑 **8 个输入长度档位（`1k ~ 512k`）**，各档位按能力上限自动裁剪并发梯度，并在每组测量前自动执行仅 prefill 的短预热（`WARMUP_MAX_TOKENS=1`）：
@@ -190,7 +208,7 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
      --model "<替换为模型名>"
    读取生成的 thvv/perf/results/perf-1k-*/perf_summary.json，确认 overall.success_rate == 1.0 后再进入下一步；若失败请先根据错误信息排查服务配置。
 
-3. 执行全量性能压测（后台运行用 yuanji-bench-bg start；如需按 max_model_len 裁剪档位可传 --buckets）：
+3. 执行全量性能压测（后台运行用 yuanji-bench-bg start；如需按 max_model_len 裁剪档位可传 --buckets；如同时测算单机收益与保本折数可附加 --monthly-cost / --input-price / --cache-hit-price / --output-price）：
    yuanji-bench perf bench-all \
      --url "<同上 API_URL>" \
      --api-key "<同上 API_KEY>" \
@@ -199,6 +217,7 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
 4. 压测结束后，直接读取结构化摘要文件 thvv/perf/results/_group_*/perf_summary.json 和 thvv/perf/results/env_info.json，向我输出：
    - 总体 SLA 验收结论（overall.sla_pass）、总请求数、总成功率、不达标项明细；
    - 按「档位 × 并发」整理关键指标表（Success Rate / TTFT Avg & P90 / Output Rate(t/s) / Output TPS / Cache Hit Rate）；
+   - 若配置了成本参数（perf_summary.json 含 revenue 字段），同步汇总单台月租金、满载月收入、30%/50% 负载保本折数与核心利润点；
    - 若存在高 TTFT、低前缀缓存命中率、429 限流或超时/OOM，结合当前部署参数（prefix caching、chunked prefill、max-num-seqs、TP/DP 并行度）给出具体调优建议；
    - 附上 HTML / Excel / JSON 报告的本地绝对路径。
 ```
@@ -258,19 +277,20 @@ yuanji-bench perf report \
 ├── README.md / README_EN.md           # 中文 / 英文使用说明
 ├── SKILL.md                           # 标准 AI Agent Skill 规范
 └── thvv/
-    ├── quickstart.sh                  # 一键入口：setup / uninstall / bg / env-info / check / install / perf / eval
-    ├── cli.py                         # 统一 Python CLI（支持 --url/--api-key/--model 等参数直传）
+    ├── quickstart.sh                  # 一键入口：setup / uninstall / bg / revenue / env-info / check / install / perf / eval
+    ├── cli.py                         # 统一 Python CLI（支持 --url/--api-key/--model/--monthly-cost 等参数直传）
     ├── bg.sh                          # 后台压测/评测任务管理器（yuanji-bench-bg：start/status/logs/stop/stop-all）
     ├── configs/                       # env.example 配置模板（可选持久化配置 configs/.env）
     ├── perf/                          # 性能压测模块（运行于独立 .venv）
-    │   ├── run.sh                     # check / bench / bench-all / report
+    │   ├── run.sh                     # check / bench / bench-all / report / revenue
     │   ├── datasets_clean/            # 9 档脱敏+前缀缓存压测数据集（1k~1m，Git LFS 托管）
     │   ├── scripts/
     │   │   ├── fetch_datasets.py      # 免 git-lfs 数据集下载与 SHA256 校验器（海外/国内通用）
     │   │   ├── collect_env.py         # 机器硬件/GPU/网络区域/perf+eval 环境采集器
     │   │   ├── setup_tokenizer.py     # 自动识别海外 HuggingFace / 国内 ModelScope 的分词器下载器
-    │   │   ├── gen_perf_dashboard.py  # HTML + perf_summary.json 报告生成器
-    │   │   ├── gen_report_from_db.py  # Excel 指标报告生成器
+    │   │   ├── calc_revenue.py        # 单机收益成本与保本折数测算引擎（联动公式 Excel + HTML + JSON）
+    │   │   ├── gen_perf_dashboard.py  # HTML（含收益矩阵章节）+ perf_summary.json 报告生成器
+    │   │   ├── gen_report_from_db.py  # Excel 指标报告生成器（含自动追加收益参数/矩阵/明细三表）
     │   │   ├── patch_cache_metrics.py # 流式 usage 缓存命中率重算
     │   │   ├── sla_eval.py            # 分桶 SLA 与准入判定
     │   │   └── warmup_short.py        # 预热阶段仅 prefill（max_tokens=1）补丁

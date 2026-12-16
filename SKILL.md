@@ -138,18 +138,31 @@ Every completed perf run writes three artifacts under `thvv/perf/results/_group_
       "sla_violations": [],
       "failure_reasons": {}
     }
-  ]
+  ],
+  "revenue": {
+    "model": "glm-5.3",
+    "machine_name": "B300",
+    "derived": {
+      "monthly_cost_wan": 5.0,
+      "rev_per_req_official_cny": 0.1094,
+      "full_load_monthly_rev_wan": 271.2
+    },
+    "breakeven_discount_by_load": {"20%": 0.92, "30%": 0.61, "50%": 0.37},
+    "breakeven_load_by_discount": {"3折": 0.061, "5折": 0.037},
+    "profit_matrix_wan": {"3折": {"30%": 19.4, "50%": 35.7}}
+  }
 }
 ```
 
 When reporting back to the user, always include:
 1. **Overall Verdict**: `overall.sla_pass`, total requests, success rate, and any violated `(bucket, parallel)` points.
 2. **Key Metrics Table**: By bucket × concurrency — `Success Rate`, `TTFT Avg/P90`, `Output Rate (t/s)`, `Output TPS`, `Cache Hit Rate`.
-3. **Failure & Bottleneck Diagnosis**:
+3. **Revenue & Breakeven Summary** (when `revenue` is present in `perf_summary.json`): monthly cost, single-request official revenue, full-load monthly revenue, breakeven discounts at 30%/50% load, and key profit matrix highlights.
+4. **Failure & Bottleneck Diagnosis**:
    - High TTFT or low `cache_hit_ratio` → verify prefix caching (`--enable-prefix-caching` in vLLM / RadixAttention in SGLang) and chunked prefill.
    - HTTP 429 / timeouts at high concurrency → check gateway TPM/RPM limits, `max_num_seqs`, KV cache memory utilization, or TP/DP parallelism.
    - Long-context (200k/512k) failures → verify server `--max-model-len` and proxy timeouts.
-4. **Artifact Paths**: Exact paths to `perf_summary.json`, `性能测试报告.html`, `性能测试报告.xlsx`, and `env_info.json`.
+5. **Artifact Paths**: Exact paths to `perf_summary.json`, `性能测试报告.html`, `性能测试报告.xlsx`, and `env_info.json`.
 
 ---
 

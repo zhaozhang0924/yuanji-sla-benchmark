@@ -12,7 +12,7 @@
 ## 目录结构
 
 ```
-├── run.sh                        # 一键入口（check / bench / bench-all / report）
+├── run.sh                        # 一键入口（check / bench / bench-all / report / revenue）
 ├── requirements.txt              # Python 依赖（evalscope[perf]>=0.13.0）
 ├── datasets_clean/               # 压测数据集（脱敏语料构建，带前缀缓存命中）
 │   ├── perf_zh_1k.jsonl          # ~1k  token，命中率 33.3%
@@ -26,9 +26,12 @@
 │   └── perf_zh_1m.jsonl          # ~1m token（旧冷启动数据，默认不跑）
 ├── references/                   # 性能测试报告模板.xlsx
 ├── scripts/
-│   ├── setup_tokenizer.py        # 下载/校验 tokenizer（bench / bench-all / check 启动前自动调用）
-│   ├── gen_perf_dashboard.py     # HTML 报告唯一出口：性能测试报告.html
-│   ├── gen_report_from_db.py     # 38 列 Excel 指标报告：性能测试报告.xlsx
+│   ├── fetch_datasets.py         # 免 git-lfs 数据集下载与 SHA256 校验器（海外/国内通用）
+│   ├── collect_env.py            # 机器硬件/GPU/网络区域/依赖与数据集环境采集器
+│   ├── setup_tokenizer.py        # 下载/校验 tokenizer（自动识别海外 HuggingFace / 国内 ModelScope）
+│   ├── calc_revenue.py           # 单机收益成本与保本折数自动测算（联动公式 Excel / HTML / JSON）
+│   ├── gen_perf_dashboard.py     # HTML + perf_summary.json 报告唯一出口（含可选收益矩阵章节）
+│   ├── gen_report_from_db.py     # Excel 指标报告（配置成本参数时自动追加收益参数/矩阵/明细三表）
 │   ├── export_failure_details.py # （手动工具）失败请求 CSV 导出
 │   ├── sla_eval.py               # （手动工具）SLA 验收评估：TTFT P50/P90 分档阈值 + 吞吐下限判定
 │   ├── sanitize_dataset.py       # 敏感内容扫描/脱敏/整段替换（report / mask / replace / drop）
@@ -284,6 +287,89 @@ SLA判定标准 sheet：各档位 TTFT P50/P90 阈值 + Avg Rate 下限，便于
 > `ADMISSION_MODEL=deepseek-v4.1-flash`；报告脚本对应参数为 `--admission-model`，缺省回退 `--model`。
 
 > 失败请求的逐条明细只在 HTML 报告第四章「失败请求明细」中呈现，xlsx 不再包含该 sheet。
+
+---
+
+## 单机收益成本与保本折数测算（`calc_revenue.py`）
+
+用于将实测吞吐能力（QPS、平均输入/输出 token、缓存命中率）与单机算力成本、模型官方定价结合，自动计算**单请求收入、满负载月收入、折扣 × 负载率月利润矩阵、各负载率下的保本折数、各折扣下的保本负载率**。
+
+### 两种启用方式
+
+1. **压测报告自动附带**（推荐）：在 `yuanji-bench perf bench` / `bench-all` 命令行或 `configs/.env` 中传入成本参数（`MONTHLY_COST` 或 `GPU_HOURLY_USD`），压测结束后自动生效：
+   - **`性能测试报告.xlsx`**：自动追加三张带动态联动公式的工作表——**`收益参数`、`收益矩阵`、`收益明细`**（修改黄色/浅黄输入单元格，全表在 Excel 中自动重算，盈利标绿、亏损标红）；
+   - **`性能测试报告.html`**：自动新增「单机收益成本与保本折数矩阵」章节；
+   - **`perf_summary.json`**：自动写入 `revenue` 结构化字段供程序与 AI Agent 读取。
+2. **独立测算脚本**（对已有压测结果补算，或手工输 QPS 试算）：
+   ```bash
+   # 基于已有压测结果目录直接算折数并导出独立《单机收益矩阵报告.xlsx》
+   yuanji-bench revenue \
+     --run-dir results/_group_<ts> \
+     --model glm-5.3 \
+     --monthly-cost 50000 --gpu-count 8 \
+     --input-price 8 --cache-hit-price 2 --output-price 28
+
+   # 按卡时价 + 汇率手工试算（不依赖压测目录）
+   python3 scripts/calc_revenue.py \
+     --model GLM-5.3 --machine-name B300 \
+     --qps 9.5612 --avg-input 33374 --avg-output 516 --cache-hit-rate 0.859 \
+     --gpu-hourly-usd 6 --usd-cny-rate 6.69 --gpu-count 8 \
+     --input-price 8 --cache-hit-price 2 --output-price 28 \
+     --out results/B300单机收益矩阵.xlsx --json-out results/revenue.json
+   ```
+
+### 完整参数表
+
+| CLI 参数 | 环境变量 | 说明 | 默认值 |
+|---|---|---|---|
+| `--run-dir` | — | 压测结果目录（自动读取 `perf_summary.json` 或扫描 `benchmark_data.db`） | — |
+| `--summary-json` | — | 直接从 `perf_summary.json` 读取实测指标 | — |
+| `--rev-bucket` / `--rev-parallel` | `REV_BUCKET` / `REV_PARALLEL` | 指定取多档压测中的某一档位×并发作为测算基点 | 成功率≥99%中 QPS 最高点 |
+| `--qps` / `--avg-input` / `--avg-output` | — | 手工指定实测 QPS（req/s）、平均输入/输出 token（可覆盖压测值） | 取压测值 |
+| `--cache-hit-rate` / `--cache-hit-rate-override` | `CACHE_HIT_RATE_OVERRIDE` | 覆盖缓存命中率口径（支持 `0.859` 或 `85.9%`；网关不返回 `cached_tokens` 时用） | 取实测值 |
+| `--monthly-cost` | `MONTHLY_COST` | 单台月租金（元/台·月，如 `50000` = 5 万元/月；>0 时优先于卡时价） | `0` |
+| `--gpu-hourly-usd` | `GPU_HOURLY_USD` | 单卡小时价（美元/卡·小时，未设 `MONTHLY_COST` 时生效） | `0` |
+| `--usd-cny-rate` | `USD_CNY_RATE` | 人民币/美元汇率 | `6.69` |
+| `--gpu-count` | `GPU_COUNT` | 每台卡数 | `8` |
+| `--monthly-hours` | `MONTHLY_HOURS` | 每月小时数（30 天 = 720） | `720` |
+| `--machine-name` | `MACHINE_NAME` | 机型名称（展示在报告标题） | `<N>卡单机` |
+| `--input-price` | `INPUT_PRICE` | 输入（未命中）官方单价（元/百万 token） | 查内置预设 |
+| `--cache-hit-price` | `CACHE_HIT_PRICE` | 缓存命中官方单价（元/百万 token） | 查内置预设 |
+| `--output-price` | `OUTPUT_PRICE` | 输出官方单价（元/百万 token） | 查内置预设 |
+| `--cache-write-5m-price` | `CACHE_WRITE_5M_PRICE` | 5 分钟缓存写入单价（元/百万 token） | 等于输入单价 |
+| `--cache-write-1h-price` | `CACHE_WRITE_1H_PRICE` | 1 小时缓存写入单价（元/百万 token） | 等于输入单价 |
+| `--cache-write-1h-ratio` | `CACHE_WRITE_1H_RATIO` | 写入采用 1 小时缓存的比例（如 `0` / `100%`） | `0` |
+| `--load-rates` | `REVENUE_LOAD_RATES` | 收益矩阵负载率列（空格/逗号分隔） | `20% 25% 30% 35% 40% 45% 50% 60%` |
+| `--discounts` | `REVENUE_DISCOUNTS` | 收益矩阵折扣行（单位：折） | `1 2 3 4 5 6 7 8 9 10` |
+| `--out` / `--json-out` / `--no-xlsx` | — | Excel 输出路径 / JSON 输出路径 / 仅终端打印不写 Excel | 自动命名 |
+
+### 计算公式（与单机收益表模板完全一致）
+
+设平均输入 $T_{\text{in}}$、平均输出 $T_{\text{out}}$、缓存命中率 $h$、实测单机 QPS 为 $Q$、每月秒数 $S = 30 \times 86400 = 2{,}592{,}000$：
+
+1. **估算会话轮次**：$N = \dfrac{1+h}{1-h}$；**缓存写入占未命中输入比例（末轮不写）**：$w = \dfrac{N-1}{N}$（$h=0$ 时 $w=0$）。
+2. **未命中输入综合单价**：$P_{\text{miss}} = (1-w)\cdot P_{\text{in}} + w\cdot\big((1-r_{1h})\cdot P_{w5m} + r_{1h}\cdot P_{w1h}\big)$。
+3. **单请求收入（官方 10 折，元）**：
+   $$R_{\text{req}} = \frac{T_{\text{in}}(1-h)P_{\text{miss}} + T_{\text{in}}\cdot h\cdot P_{\text{hit}} + T_{\text{out}}P_{\text{out}}}{10^6}$$
+4. **单台月租金（万元）**：
+   $$C_{\text{month}} = \begin{cases} \text{MONTHLY\_COST} / 10^4 & (\text{MONTHLY\_COST} > 0) \\ \text{GPU\_COUNT} \times \text{MONTHLY\_HOURS} \times (\text{GPU\_HOURLY\_USD} \times \text{USD\_CNY\_RATE}) / 10^4 & (\text{否则}) \end{cases}$$
+5. **满负载月请求量（万次/台）**：$M_{\text{req}} = \dfrac{Q \times S}{10^4}$；**满负载月收入（万元/台）**：$M_{\text{rev}} = M_{\text{req}} \times R_{\text{req}}$。
+6. **月利润（万元/台·月）**（负载率 $L$、折扣 $D$ 折）：
+   $$\text{Profit}(L, D) = M_{\text{rev}} \times L \times \frac{D}{10} - C_{\text{month}}$$
+7. **负载率 $L$ 下的保本折数（折）**：$D_{\text{be}}(L) = \dfrac{10 \cdot C_{\text{month}}}{M_{\text{rev}} \cdot L}$；**折扣 $D$ 折下的保本负载率**：$L_{\text{be}}(D) = \dfrac{C_{\text{month}}}{M_{\text{rev}} \cdot (D / 10)}$。
+
+### 内置模型官方价参考表（元 / 百万 token）
+
+未显式传 `--input-price` / `--output-price` 时按模型名自动匹配，CLI 参数始终优先覆盖：
+
+| 模型预设 | 输入（未命中） | 缓存命中 | 输出 | 5m 写入 | 1h 写入 |
+|---|:---:|:---:|:---:|:---:|:---:|
+| `glm-5.3` / `glm-5.4` | 8.0 | 2.0 | 28.0 | 8.0 | 8.0 |
+| `glm-5.3-flash` | 2.0 | 0.5 | 8.0 | 2.0 | 2.0 |
+| `kimi-k3` / `kimi-k3.1-pro` | 12.0 | 3.0 | 48.0 | 20.0 | 40.0 |
+| `deepseek-v4.1-flash` (`deepseek-flash`) | 2.0 | 0.2 | 8.0 | 2.0 | 2.0 |
+| `deepseek-v3` | 2.0 | 0.5 | 8.0 | 2.0 | 2.0 |
+| `minimax-m4` | 4.0 | 1.0 | 16.0 | 4.0 | 4.0 |
 
 ---
 

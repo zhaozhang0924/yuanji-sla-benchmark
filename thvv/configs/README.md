@@ -31,4 +31,7 @@ vi configs/.env   # 填写 API_URL / API_KEY / MODEL_NAME / PROTOCOL / TOKENIZER
 
 ## 可选项
 
-详见 `env.example` 文件内注释。
+详见 `env.example` 文件内注释，包括：
+- **压测调参**：`TOKENIZER`、`TEMPERATURE`、`CLIENT`
+- **单机收益成本与保本折数矩阵**（设置后报告自动附带收益矩阵）：`MONTHLY_COST`（元/台·月）或 `GPU_HOURLY_USD` + `USD_CNY_RATE`、`GPU_COUNT`、`MACHINE_NAME`、`INPUT_PRICE`、`CACHE_HIT_PRICE`、`OUTPUT_PRICE`
+- **质量评测**：`PROVIDER`、`JUDGE_API_KEY`
