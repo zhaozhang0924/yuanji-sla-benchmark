@@ -1,172 +1,131 @@
-# THVV — TokenHub Vendor Verifier
+# Yuanji SLA Benchmark (THVV)
 
-An all-in-one verification toolkit for running **performance load tests** and **quality evaluations** against large-model vendors. Performance load testing supports OpenAI / Anthropic dual-protocol endpoints, while quality evaluation works with any OpenAI-compatible endpoint. Reports and structured artifacts are produced automatically once a run completes.
+An all-in-one **LLM inference SLA performance benchmarking** and **quality evaluation** toolkit for self-hosted deployments (vLLM / SGLang / TensorRT-LLM) and external API vendors. Supports both OpenAI and Anthropic protocols, built for **zero-friction setup on overseas/global machines** and **direct invocation by LLM/AI Agents**.
 
-> Naming: THVV = TokenHub Vendor Verifier, used for capability verification and artifact archival before a vendor is onboarded.
+> **3-Step Workflow**: (1) One command to set up environment, download datasets, and collect system info → (2) One command to run full-scale benchmarking → (3) Let your LLM / AI Agent automatically invoke the benchmark during model deployment & tuning.
 
----
-
-## Capability Overview
-
-| Module | Description | Status |
-|------|------|:---:|
-| `perf` | Performance load testing: full combination of input-length buckets (1k–200k) × concurrency ladders, with success-rate early stopping and adaptive temperature / tokenizer, producing dual reports — **HTML (37-column full metrics + failed-request details) + xlsx** | ✅ |
-| `eval` | Quality evaluation: 18 mainstream datasets (ArXiv-Math, AIME25, GPQA-Diamond, HLE, tau2-bench, MMLU-Pro, SimpleQA, LongBench v2, LiveCodeBench, SWE-Bench…; ~~AIME2026~~ is deprecated, use ArXiv-Math instead), automatically producing the **evaluation report** | ✅ |
+[中文文档](./README.md) ｜ [Agent Skill (`SKILL.md`)](./SKILL.md) ｜ [Perf Guide](./thvv/perf/README.md) ｜ [Eval Guide](./thvv/eval/README.md)
 
 ---
 
-## Directory Structure
+## 1. One-Command Setup (Environment + Datasets + Machine Info)
 
-```
-├── README.md / README_EN.md   # This guide (Chinese / English)
-├── .gitignore                 # Artifacts, dataset caches and secrets are not committed (datasets via Git LFS)
-└── thvv/                      # All entrypoints live under thvv/ (cd thvv first)
-    ├── quickstart.sh          # One-shot entrypoint (check / install / perf / eval)
-    ├── cli.py                 # Unified CLI: python3 thvv/cli.py perf|eval|check|install ...
-    ├── configs/
-    │   ├── env.example        # Config template (copy to .env to use)
-    │   ├── env.demo           # .env demo (OpenAI + Anthropic protocols)
-    │   ├── README.md          # Configuration reference
-    │   └── .env               # Actual credentials (not committed)
-    ├── perf/                  # Performance load testing
-    │   ├── run.sh             # Subcommands: check / bench / bench-all / report
-    │   ├── requirements.txt   # perf dependencies (evalscope[perf]>=0.13.0)
-    │   ├── scripts/           # gen_perf_dashboard.py (single HTML exit) / gen_report_from_db.py (xlsx) /
-    │   │                      # export_failure_details.py (failure CSV) / setup_tokenizer.py / sla_eval.py (SLA verdicts)
-    │   ├── datasets/          # 10 datasets (1k~200k, 7 main buckets + 3 prefix-cache scenarios)
-    │   ├── references/        # 性能测试报告模板.xlsx (report template)
-    │   └── results/           # Artifacts: 性能测试报告.html + 性能测试报告.xlsx
-    └── eval/                  # Quality evaluation
-        ├── run.sh             # Subcommands: check / bench / list
-        ├── requirements.txt   # eval dependencies (evalscope pinned to 1.9.0)
-        ├── scripts/run_eval.py       # Evaluation engine (pre-checks + rate-limit retries + packaging)
-        ├── scripts/eval_report_v2.py # Report generator
-        ├── 效果验收标准.xlsx  # Quality acceptance criteria (eval)
-        └── results/           # Artifacts: <dataset>.html / eval_summary.json / per_sample_details.csv
-```
-
----
-
-## Quick Start
-
-### 1. Configuration
+Works out-of-the-box on fresh **overseas** or domestic Linux/macOS machines—even **without `git-lfs` installed**:
 
 ```bash
-cd thvv
-cp configs/env.example configs/.env   # Fill in API_URL / API_KEY / MODEL_NAME / PROTOCOL / TOKENIZER
+git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && \
+cd yuanji-sla-benchmark && \
+bash thvv/quickstart.sh setup
 ```
 
-- `API_URL` must be the **full request path** (OpenAI: `.../v1/chat/completions`; Anthropic: `.../v1/messages`)
-- `PROTOCOL` = `openai` | `anthropic` (perf supports both; eval speaks the OpenAI-compatible interface and usually needs no change)
-- Config priority: CLI args > environment variables > `configs/.env`
+What this single command does automatically:
+1. **Installs Python perf dependencies** (`thvv/perf/requirements.txt`).
+2. **Downloads & verifies benchmark datasets** (`1k ~ 512k`, 8 prefix-cache-enabled buckets, ~382 MB). Uses `git lfs pull` if `git-lfs` is available, or automatically falls back to the built-in pure-Python HTTPS Git LFS downloader with SHA256 verification—no `git-lfs` binary or SSH key required.
+3. **Pre-caches tokenizers with overseas auto-detection**: Probes `huggingface.co` vs `modelscope.cn` automatically (overseas machines download directly from HuggingFace; override via `REGION=overseas|cn` or `TOKENIZER_SOURCE=hf|modelscope`).
+4. **Collects machine & environment info**: Captures OS, CPU, RAM, disk, GPU (`nvidia-smi`), package versions, network region probe, and dataset readiness, printing a summary and saving `thvv/perf/results/env_info.json`.
 
-> Besides quickstart.sh, a unified CLI is available: `python3 thvv/cli.py perf bench 1k 20 1` (equivalent passthrough, auto-loads `configs/.env` on startup)
-
-### 2. Environment Check / Install Dependencies
-
+Useful options:
 ```bash
-bash quickstart.sh check
-bash quickstart.sh install
+bash thvv/quickstart.sh setup --all                  # Include the 1m context bucket (9 buckets, ~698 MB)
+bash thvv/quickstart.sh setup --buckets "1k 9k 32k"  # Download only selected buckets
+bash thvv/quickstart.sh setup --with-eval            # Also install quality-eval dependencies
+bash thvv/quickstart.sh env-info --json              # Inspect/export machine & environment info as JSON
 ```
-
-### 3. Performance Load Testing
-
-```bash
-bash quickstart.sh perf bench 1k 20 200      # Single bucket: <bucket> [requests] [concurrency]
-bash quickstart.sh perf bench-all            # All buckets × concurrency ladders (configurable via BUCKETS / CONCURRENCY_LADDER etc.)
-bash quickstart.sh perf report               # Regenerate report from results/
-```
-
-Common environment variables: `BUCKETS`, `CONCURRENCY_LADDER`, `BUCKET_COOLDOWN`, `N_<label>` (requests per bucket), `SUCCESS_RATE_MIN` (success-rate early stop), `ADMISSION_RATIO` (per-bucket admission ratio, default 0.6; also accepts `60` / `60%`), `ADMISSION_MODEL` (canonical model name used for admission matching; falls back to `TARGET_MODEL` / `MODEL_NAME`), `TEMPERATURE` (adaptive by model name by default: kimi/moonshot=1.0, others=0.0), `CLIENT` (client name stamped into the xlsx report). When `MODEL_NAME` matches a known model family the tokenizer is auto-detected; an explicit `TOKENIZER` takes precedence. See `thvv/perf/README.md` for details.
-
-### 4. Quality Evaluation
-
-```bash
-bash quickstart.sh eval list                 # List the 18 datasets
-bash quickstart.sh eval bench arxivmath      # Single dataset (~~aime26~~ is deprecated)
-bash quickstart.sh eval bench arxivmath --limit 30 --repeats 1 --eval_batch_size 10
-bash quickstart.sh eval bench all            # All datasets (excludes aime25 / ~~aime26~~ / swe_bench_pro)
-```
-
-For datasets requiring an LLM Judge (`hle` / `simple_qa`; `all` enforces this too), provide `--judge_api_key`. The judge model and base URL have defaults (`deepseek-v4-pro` @ `https://api.deepseek.com/v1`) and can be overridden via `--judge_model / --judge_base_url`. Rate limits automatically wait 60s and resume with `--use-cache`. See `thvv/eval/README.md` for details.
 
 ---
 
-## Report Artifacts
+## 2. One-Command Full-Scale Benchmark
 
-### Quality Evaluation: `<dataset>.html` (one per dataset; the delivery artifact)
+No need to manually edit `.env` files—pass endpoint credentials directly via CLI flags or environment variables (priority: `CLI flags > environment variables > thvv/configs/.env`).
 
-Six-chapter template, with all data sourced from evalscope on-disk outputs (reviews / reports/*.json / task_config.yaml / logs):
+### Quick Smoke Test (Recommended First)
 
-1. **Key Conclusions** — accuracy / question count / skipped-exception KPI
-2. **Quality & Stability** — multi-round (repeats) score comparison
-3. **User Experience & Performance** — TTFT / TPOT / throughput percentiles
-4. **Model & Evaluation Config** — actually applied parameters (credentials redacted)
-5. **Per-Question Results & Evaluation Evidence** — full chain-of-thought / answer / score for each question
-6. **Skipped & Exception Questions** — questions silently dropped by `ignore_errors` and their cause classification
-
-Typical results directory:
-
-```
-thvv/eval/results/<provider>-<model>-<timestamp>/
-├── all_eval_summary.json        # Overall summary (one per run root)
-├── eval_results.tar.gz          # Packaged archive (contains all raw artifacts)
-└── arxivmath/
-    ├── arxivmath.html           # Evaluation report (filename varies by dataset)
-    ├── eval_summary.json        # Score summary
-    ├── per_sample_details.csv   # Per-question details
-    ├── configs/task_config.yaml # Actually applied config
-    └── logs/                    # Run logs (fallback source for skipped samples)
+```bash
+python3 thvv/cli.py perf bench 1k 20 1 \
+  --url "https://your-endpoint/v1/chat/completions" \
+  --api-key "YOUR_API_KEY" \
+  --model "your-model-name"
 ```
 
-> The raw `predictions/`, `reviews/`, and `reports/` (native evalscope outputs, 90%+ of the volume) are
-> distilled into the per-question details and the report, then automatically removed from the loose
-> directories after packaging; failed datasets keep their raw artifacts for troubleshooting.
+> For local unauthenticated vLLM / SGLang endpoints, pass `--api-key EMPTY`.
 
-### Performance Load Testing: `性能测试报告.html` (readable) + `性能测试报告.xlsx` (metrics)
+### Full Benchmark Matrix (`1k ~ 512k` × Concurrency Ladder)
 
-**HTML** (single self-contained file, opens offline, four chapters, metrics fully consistent with xlsx):
+```bash
+# Option A: CLI flags (recommended)
+python3 thvv/cli.py perf bench-all \
+  --url "https://your-endpoint/v1/chat/completions" \
+  --api-key "YOUR_API_KEY" \
+  --model "your-model-name"
 
-1. **Overall Conclusion** — total requests / success / failure / overall success rate + recommendations
-2. **Concurrency Ladder Comparison** — 37-column full metrics matrix: TTFT (Avg/Min/Max/P50/P90/P95/P99),
-   TTLT / Rate / ITL (Avg/P50/P90/P95/P99), Tokens, Avg Total Time(ms),
-   Output TPM / Output TPS / Input TPM / TPM
-3. **Failure Analysis** — failure-reason aggregation (429 rate-limit auto-detected) + share + recommendations
-4. **Failed-Request Details** — every failed request listed (HTTP status code / request body / response body / TTFT / TTLT)
+# Option B: Environment variables
+API_URL="https://your-endpoint/v1/chat/completions" \
+API_KEY="YOUR_API_KEY" \
+MODEL_NAME="your-model-name" \
+bash thvv/quickstart.sh perf bench-all
 
-**xlsx**: a 38-column "metrics" sheet (same metrics as HTML); failure details are only in the HTML, not duplicated in xlsx.
+# Option C: Anthropic protocol
+python3 thvv/cli.py perf bench-all \
+  --protocol anthropic \
+  --url "https://api.anthropic.com/v1/messages" \
+  --api-key "sk-ant-xxx" \
+  --model "claude-3-5-sonnet-20241022"
+```
+
+Common flags: `--buckets "1k 9k 16k 32k 64k 128k 200k"`, `--concurrency "1 8 32"`, `--cooldown 30`, `--sr-min 99`, `--admission-model <canonical_name>`, `--admission-ratio 0.6`, `--client "<label>"`, `--tokenizer <repo>`.
 
 ---
 
-## Quality Acceptance Criteria
+## 3. Let Your LLM / AI Agent Run Benchmarks Automatically
 
-Quality acceptance baselines are defined in [`效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx), with per-model accuracy allowed to float within **±2-4%**:
+Use either the copy-paste prompt below or the standardized [`SKILL.md`](./SKILL.md) so Claude Code, Cursor, Codex, Antigravity, or any deployment agent can run SLA verification directly during deployment.
 
-| Dataset | kimi-k3 | kimi-k3.1-pro | glm-5.3-flash | glm-5.3 | deepseek-v4.1-flash-1017 |
-|------|:---:|:---:|:---:|:---:|:---:|
-| ~~AIME2026~~ (deprecated, use ArXiv-Math) | ~~95~~ | ~~99.58~~ | ~~93.75~~ | ~~93.12~~ | ~~98.96~~ |
-| HLE | 44 | 52.00 | 29.24 | 40.18 | 38.32 |
-| MMLU_Pro | 89.52 | 90.44 | 87.58 | 88.08 | 88.17 |
-| Simple_QA | 46.1 | 60.73 | 34.56 | 39.37 | 44.06 |
-| GPQA-Diamond | 92.76 | 92.93 | 90.4 | 91.08 | 92.09 |
-| LongBench V2 (Short) | 72.22 | 72.22 | 67.6 | 67.58 | 71.67 |
-| τ²-Bench · 智慧零售 retail | 82.22 | 81.23 | 88.6 | 88.38 | 78.07 |
-| τ²-Bench · 电力技术支持 telecom | 71.53 | 86.45 | 98.25 | 94.21 | 95.44 |
-| τ²-Bench · 航空客服 airline | 66.52 | 66.40 | 86 | 70 | 66 |
-| τ²-Bench · OVERALL | 75.02 | 80.51 | 92.09 | 87.2 | 83.02 |
-| LIVE-CODE-BENCH | 93.18 | 94.77 | 87.46 | 91.28 | 92.8 |
-| SWE-bench_Verified_Mini_Agentic | - | 85.42 | 81.63 | 88 | 84 |
+### Copy-Paste Prompt for Any AI Coding / Deployment Agent
 
-> "-" means the model did not provide a result for that dataset; see `thvv/eval/效果验收标准.xlsx` for details.
+```text
+Use https://github.com/zhaozhang0924/yuanji-sla-benchmark to run a standardized SLA performance benchmark against my deployed LLM endpoint:
+
+1. Clone (if not present) and run one-command setup:
+   git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
+   bash thvv/quickstart.sh setup
+
+2. Run a 1k smoke test first:
+   python3 thvv/cli.py perf bench 1k 20 1 \
+     --url "<FULL_API_URL e.g. http://127.0.0.1:8000/v1/chat/completions>" \
+     --api-key "<API_KEY or EMPTY>" \
+     --model "<MODEL_NAME>"
+   Verify success_rate == 1.0 in thvv/perf/results/perf-1k-*/perf_summary.json before proceeding.
+
+3. Run the full benchmark matrix:
+   python3 thvv/cli.py perf bench-all \
+     --url "<FULL_API_URL>" \
+     --api-key "<API_KEY or EMPTY>" \
+     --model "<MODEL_NAME>"
+
+4. Read thvv/perf/results/_group_*/perf_summary.json and thvv/perf/results/env_info.json, then report:
+   - Overall SLA pass/fail, total requests, success rate, and any violated buckets;
+   - Summary table by bucket × concurrency (Success Rate, TTFT Avg/P90, Output Rate t/s, Output TPS, Cache Hit Rate);
+   - Bottleneck diagnosis and actionable deployment/tuning recommendations;
+   - Paths to the generated HTML, Excel, and JSON reports.
+```
 
 ---
 
-## Credential Security
+## 4. Outputs & Artifacts
 
-- API keys only live in `configs/.env` or environment variables — **never write them into CLI args or code**
-- `.env`, `results/`, and `datasets/` caches are all excluded by `.gitignore` and never enter the repository
-- Credential fields in configs are automatically redacted during report generation
+Each completed run outputs under `thvv/perf/results/_group_<ts>/` (or `perf-<bucket>-<ts>/`):
+- **`perf_summary.json`** — Machine-readable JSON summary for AI agents & CI pipelines (all metrics + SLA pass/fail + failure reasons).
+- **`性能测试报告.html`** — Offline single-file HTML dashboard with 37-column metrics matrix and per-request failure details.
+- **`性能测试报告[-<client>].xlsx`** — Delivery Excel workbook with SLA highlight rules.
+- **`thvv/perf/results/env_info.json`** — Hardware, OS, GPU, network region, dependency, and dataset readiness snapshot.
 
-## Version Notes
+---
 
-- eval side: evalscope is pinned to `1.9.0` (a verified combination as of 2026-07-20; do not upgrade casually); perf side: `evalscope[perf]>=0.13.0`
+## 5. Quality Evaluation (Optional)
+
+Also includes 18 quality evaluation benchmarks (`arxivmath`, `gpqa_diamond`, `hle`, `tau2_bench`, `mmlu_pro`, `simple_qa`, `longbench_v2`, `live_code_bench`, `swe_bench`, and 6 multimodal benchmarks). See [`thvv/eval/README.md`](./thvv/eval/README.md).
+
+```bash
+bash thvv/quickstart.sh setup --with-eval --skip-datasets --skip-tokenizer
+python3 thvv/cli.py eval list
+```

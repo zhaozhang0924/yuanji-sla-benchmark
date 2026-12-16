@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""THVV — 统一 CLI 入口。
+"""THVV / Yuanji SLA Benchmark — 统一 CLI 入口。
 
 用法:
-  thvv perf bench 1k 20 1
-  thvv perf bench-all
-  thvv perf report
-  thvv eval bench arxivmath
-  thvv eval list
-  thvv check
-  thvv install
+  python3 thvv/cli.py setup [--all] [--buckets "1k 9k"] [--with-eval]
+  python3 thvv/cli.py env-info [--json] [--out path]
+  python3 thvv/cli.py perf bench-all --url <API_URL> --api-key <KEY> --model <MODEL>
+  python3 thvv/cli.py perf bench 1k 20 1 --url <API_URL> --api-key <KEY> --model <MODEL>
+  python3 thvv/cli.py perf report --run-dir <DIR>
+  python3 thvv/cli.py eval bench arxivmath
+  python3 thvv/cli.py eval list
+  python3 thvv/cli.py check
+  python3 thvv/cli.py install
 
 配置方式（优先级: CLI 参数 > 环境变量 > .env 文件）:
-  1. thvv/configs/.env  — 写入 API_URL / API_KEY / MODEL_NAME / TOKENIZER / PROTOCOL
+  1. CLI 参数            — --url / --api-key / --model / --protocol / --tokenizer / --buckets ...
   2. 环境变量            — export API_URL=... API_KEY=... MODEL_NAME=...
-  3. CLI 参数            — (perf/eval 参数经由 quickstart.sh 透传)
+  3. thvv/configs/.env   — 持久化配置
 """
 from __future__ import annotations
 
@@ -21,9 +23,35 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Dict, List, Tuple
 
 _PKG_DIR = Path(__file__).resolve().parent
 _ROOT_DIR = _PKG_DIR.parent
+
+# CLI 参数 → 环境变量映射（仅对 perf 生效，优先级高于环境变量与 .env）
+_PERF_FLAG_TO_ENV: Dict[str, str] = {
+    "--url": "API_URL",
+    "--api-url": "API_URL",
+    "--api-key": "API_KEY",
+    "--model": "MODEL_NAME",
+    "--protocol": "PROTOCOL",
+    "--tokenizer": "TOKENIZER",
+    "--buckets": "BUCKETS",
+    "--concurrency": "CONCURRENCY_LADDER",
+    "--concurrency-ladder": "CONCURRENCY_LADDER",
+    "--cooldown": "BUCKET_COOLDOWN",
+    "--sr-min": "SUCCESS_RATE_MIN",
+    "--success-rate-min": "SUCCESS_RATE_MIN",
+    "--admission-model": "ADMISSION_MODEL",
+    "--admission-ratio": "ADMISSION_RATIO",
+    "--client": "CLIENT",
+    "--provider": "PROVIDER",
+    "--temperature": "TEMPERATURE",
+    "--warmup-num": "WARMUP_NUM",
+    "--tpm-budget": "TPM_BUDGET",
+    "--region": "REGION",
+    "--tokenizer-source": "TOKENIZER_SOURCE",
+}
 
 
 def _load_env() -> None:
@@ -33,107 +61,118 @@ def _load_env() -> None:
         return
     for line in env_file.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in line:
+        if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, val = line.partition("=")
         key = key.strip()
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
         val = val.strip().strip('"').strip("'")
-        if key and key not in os.environ:
+        if key and not os.environ.get(key):
             os.environ[key] = val
 
 
-def _run_subcommand(cmd: str, args: list[str]) -> int:
-    """perf / eval — 委托给 quickstart.sh
+def _extract_perf_flags(args: List[str]) -> Tuple[List[str], Dict[str, str]]:
+    """提取 perf CLI 覆盖参数为环境变量，剩余位置参数透传给 quickstart.sh。"""
+    # report 子命令拥有自己独立的 argparse 参数（如 --model / --admission-model），原样透传
+    if args and args[0] == "report":
+        return args, {}
+    rest: List[str] = []
+    overrides: Dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        matched = False
+        for flag, env_key in _PERF_FLAG_TO_ENV.items():
+            if tok == flag:
+                if i + 1 >= len(args):
+                    raise SystemExit(f"参数错误: {flag} 缺少取值")
+                overrides[env_key] = args[i + 1]
+                i += 2
+                matched = True
+                break
+            if tok.startswith(flag + "="):
+                overrides[env_key] = tok.split("=", 1)[1]
+                i += 1
+                matched = True
+                break
+        if not matched:
+            rest.append(tok)
+            i += 1
+    return rest, overrides
 
-    对 perf 和 eval 做参数简化：
-      thvv perf 1k 20 1   → quickstart.sh perf bench 1k 20 1
-      thvv perf all       → quickstart.sh perf bench-all
-      thvv perf report    → quickstart.sh perf report
-      thvv eval arxivmath → quickstart.sh eval bench arxivmath
-      thvv eval list      → quickstart.sh eval list
-    """
-    if cmd == "perf" and args:
-        if args[0] in ("bench", "bench-all", "report", "check"):
-            pass  # 原样透传
-        elif args[0] == "all":
-            args = ["bench-all"] + args[1:]
-        else:
-            args = ["bench"] + args
-    elif cmd == "eval" and args:
-        if args[0] not in ("bench", "list"):
-            args = ["bench"] + args
+
+def _run_quickstart(cmd: str, args: List[str], extra_env: Dict[str, str] | None = None) -> int:
     quickstart = _PKG_DIR / "quickstart.sh"
     if not quickstart.exists():
         print(f"错误: {quickstart} 不存在", file=sys.stderr)
         return 1
     env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.call(["bash", str(quickstart), cmd, *args], env=env)
 
 
-def _check() -> int:
-    """环境检查"""
-    print("=== 环境检查 ===")
-    import shutil
+def _run_subcommand(cmd: str, args: List[str]) -> int:
+    """perf / eval — 委托给 quickstart.sh
 
-    print(f"  Python: {sys.version.split()[0]}")
-
-    evalscope = shutil.which("evalscope")
-    print(f"  evalscope (perf/eval): {'✓ ' + evalscope if evalscope else '✗ 未安装'}")
-
-    # .env 文件
-    env_file = _PKG_DIR / "configs" / ".env"
-    if env_file.exists():
-        print("  configs/.env: ✓ 已配置")
-    else:
-        example = _PKG_DIR / "configs" / "env.example"
-        print("  configs/.env: ✗ 未配置")
-        if example.exists():
-            print(f"    请运行: cp {example} {env_file}")
-
-    # 环境变量
-    print("\n--- 环境变量 ---")
-    for var in ("API_URL", "API_KEY", "MODEL_NAME", "PROTOCOL", "TOKENIZER"):
-        val = os.environ.get(var, "")
-        if val:
-            display = val[:8] + "..." if var == "API_KEY" and len(val) > 12 else val
-            print(f"  {var}: ✓ {display}")
-        else:
-            print(f"  {var}: —")
-
-    return 0
+    对 perf 和 eval 做参数简化：
+      cli.py perf 1k 20 1   → quickstart.sh perf bench 1k 20 1
+      cli.py perf all       → quickstart.sh perf bench-all
+      cli.py perf report    → quickstart.sh perf report
+      cli.py eval arxivmath → quickstart.sh eval bench arxivmath
+      cli.py eval list      → quickstart.sh eval list
+    """
+    extra_env: Dict[str, str] = {}
+    if cmd == "perf":
+        args, extra_env = _extract_perf_flags(args)
+        if args:
+            if args[0] in ("bench", "bench-all", "report", "check"):
+                pass
+            elif args[0] == "all":
+                args = ["bench-all"] + args[1:]
+            else:
+                args = ["bench"] + args
+    elif cmd == "eval" and args:
+        if args[0] not in ("bench", "list", "check"):
+            args = ["bench"] + args
+    return _run_quickstart(cmd, args, extra_env=extra_env)
 
 
 def _help() -> int:
-    print("""THVV — TokenHub Vendor Verifier
+    print("""Yuanji SLA Benchmark (THVV) — 统一 CLI
 
-用法: thvv <command> [args...]
+用法: python3 thvv/cli.py <command> [args...]
 
-Commands:
-  perf     性能压测 — 7 档中文输入 (1k~200k)
-           thvv perf <bucket> [N] [P]          单档压测 (如 thvv perf 1k 20 1)
-           thvv perf all                        全档矩阵
-           thvv perf report                     生成报告
+核心流程（新机器两步开跑）:
+  1. setup     一键初始化（装依赖 + 下载 LFS 数据集 + 预下载 tokenizer + 采集环境信息）
+               python3 thvv/cli.py setup
+               python3 thvv/cli.py setup --all              # 含 1m 超长档
+               python3 thvv/cli.py setup --buckets "1k 9k"  # 仅拉取指定档位
 
-  eval     效果评测 — 18 个数据集 (ArXiv-Math/GPQA/HLE/MMLU-Pro/...)
-           thvv eval <datasets>                 评测 (如 thvv eval arxivmath)
-           thvv eval list                       列出数据集
+  2. perf      一键性能压测（支持 CLI 参数直接覆盖，无需手动改 .env）
+               python3 thvv/cli.py perf bench-all \\
+                 --url https://api.xxx.com/v1/chat/completions \\
+                 --api-key sk-xxx --model deepseek-v4.1-flash
+               python3 thvv/cli.py perf bench 1k 20 1 --url ... --api-key ... --model ...
+               python3 thvv/cli.py perf report --run-dir thvv/perf/results/_group_<ts>
 
-  check    环境检查
-  install  安装依赖
+常用辅助命令:
+  env-info     采集并打印机器/网络/依赖/数据集信息（支持 --json / --out）
+  check        检查依赖、配置与数据集就绪状态
+  install      安装 perf + eval 全部 Python 依赖
+  eval         效果评测（如 python3 thvv/cli.py eval list / eval bench arxivmath）
 
-配置（优先级: CLI 参数 > 环境变量 > .env 文件）:
-  cp thvv/configs/env.example thvv/configs/.env
-  # 或 export API_URL=... API_KEY=... MODEL_NAME=...
+perf 支持的 CLI 覆盖参数（优先级: CLI 参数 > 环境变量 > thvv/configs/.env）:
+  --url / --api-key / --model / --protocol (openai|anthropic) / --tokenizer
+  --buckets / --concurrency / --cooldown / --sr-min / --warmup-num / --tpm-budget
+  --admission-model / --admission-ratio / --client / --temperature / --region
 """)
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    # 启动时加载 .env（不影响已有环境变量）
+def main(argv: List[str] | None = None) -> int:
     _load_env()
-
     args = argv if argv is not None else sys.argv[1:]
 
     if not args or args[0] in ("-h", "--help", "help"):
@@ -144,15 +183,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd in ("perf", "eval"):
         return _run_subcommand(cmd, rest)
-    elif cmd == "check":
-        return _check()
-    elif cmd == "install":
-        return _run_subcommand("install", rest)
-    else:
-        print(f"未知命令: {cmd}")
-        print("可用命令: perf, eval, check, install")
-        print("详细用法: thvv --help")
-        return 1
+    if cmd in ("setup", "env-info", "check", "install"):
+        return _run_quickstart(cmd, rest)
+
+    print(f"未知命令: {cmd}", file=sys.stderr)
+    print("可用命令: setup, env-info, perf, eval, check, install", file=sys.stderr)
+    print("详细用法: python3 thvv/cli.py --help", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

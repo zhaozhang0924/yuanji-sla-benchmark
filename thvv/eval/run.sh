@@ -18,10 +18,33 @@ cd "$KIT_DIR"
 
 ROOT_DIR="$(cd "$KIT_DIR/.." && pwd)"
 
-# ---- 加载 .env ----
+# ---- 加载 .env（不覆盖已设置的环境变量）----
+load_env_file() {
+    local f="$1"
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*($|#) ]] && continue
+        [[ "$line" != *=* ]] && continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        key="${key#export }"
+        key="$(printf '%s' "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        val="$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
+        if [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ -z "${!key:-}" ]]; then
+            export "$key=$val"
+        fi
+    done < "$f"
+}
+
 load_env() {
     if [[ -f "$ROOT_DIR/configs/.env" ]]; then
-        set -a; source "$ROOT_DIR/configs/.env"; set +a
+        load_env_file "$ROOT_DIR/configs/.env"
     else
         echo "[warn] configs/.env 不存在，使用环境变量或默认值" >&2
     fi

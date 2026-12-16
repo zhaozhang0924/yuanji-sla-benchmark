@@ -64,12 +64,36 @@ export PYTHONPATH="$KIT_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}"
 # .env 在项目根目录 configs/ 下（perf 的上一级）
 ROOT_DIR="$(cd "$KIT_DIR/.." && pwd)"
 
-# ---- 加载 .env ----
+# ---- 加载 .env（不覆盖已设置的环境变量，保持 CLI > 环境变量 > .env 优先级）----
+load_env_file() {
+    local f="$1"
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*($|#) ]] && continue
+        [[ "$line" != *=* ]] && continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        key="${key#export }"
+        key="$(printf '%s' "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        val="$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        # 去掉成对单/双引号
+        if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
+        if [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ -z "${!key:-}" ]]; then
+            export "$key=$val"
+        fi
+    done < "$f"
+}
+
 load_env() {
     if [[ -f "$ROOT_DIR/configs/.env" ]]; then
-        set -a; source "$ROOT_DIR/configs/.env"; set +a
+        load_env_file "$ROOT_DIR/configs/.env"
     elif [[ -f configs/.env ]]; then
-        set -a; source configs/.env; set +a
+        load_env_file configs/.env
     else
         echo "[warn] configs/.env 不存在，使用环境变量或默认值" >&2
     fi
@@ -323,24 +347,55 @@ ensure_tokenizer_cached() {
     # 可选参数 $1：指定要检查的 tokenizer；缺省为全局 $TOKENIZER
     local tok="${1:-$TOKENIZER}"
     [[ -z "$tok" ]] && return 0
-    # 用 local_files_only=True 探测；命中则直接返回，未命中则触发下载
+    # 先用 local_files_only=True 探测（依次检查 transformers 与 modelscope 缓存）；未命中则触发下载
     python3 - "$tok" "$KIT_DIR/scripts/setup_tokenizer.py" <<'PY'
 import sys, os, subprocess
 tok_name = sys.argv[1]
 setup_script = sys.argv[2]
-try:
-    from transformers import AutoTokenizer
-    AutoTokenizer.from_pretrained(tok_name, trust_remote_code=True, local_files_only=True)
-    print(f"  [tokenizer] 已缓存: {tok_name}")
-except Exception:
+cached = False
+for mod_name in ("transformers", "modelscope"):
+    try:
+        mod = __import__(mod_name)
+        mod.AutoTokenizer.from_pretrained(tok_name, trust_remote_code=True, local_files_only=True)
+        print(f"  [tokenizer] 已缓存: {tok_name} (via {mod_name})")
+        cached = True
+        break
+    except Exception:
+        continue
+if not cached:
     print(f"  [tokenizer] 未缓存，开始下载 {tok_name} ...")
-    # 调用 setup_tokenizer.py 完成下载 + 注入 chat_template（显式传入目标 tokenizer 名）
-    ret = subprocess.call(["python3", setup_script], env={**os.environ, "TOKENIZER": tok_name})
+    ret = subprocess.call(["python3", setup_script, tok_name], env={**os.environ, "TOKENIZER": tok_name})
     if ret != 0:
-        print(f"  [tokenizer] 下载失败，请检查网络或手动执行: python3 {setup_script}", file=sys.stderr)
+        print(f"  [tokenizer] 下载失败，请检查网络或手动执行: python3 {setup_script} {tok_name}", file=sys.stderr)
         sys.exit(1)
     print(f"  [tokenizer] 下载完成: {tok_name}")
 PY
+}
+
+# ---- 检测数据集是否为未拉取的 Git LFS 指针 ----
+is_lfs_pointer() {
+    local f="$1"
+    [[ -f "$f" ]] || return 1
+    local head_line
+    head_line=$(head -n 1 "$f" 2>/dev/null || true)
+    [[ "$head_line" == "version https://git-lfs.github.com/spec/v1"* ]]
+}
+
+# ---- 确保指定档位数据集已真实下载（若为 LFS 指针则自动拉取）----
+ensure_dataset_ready() {
+    local bucket="$1"
+    local ds="${DATASET_DIR}/perf_zh_${bucket}.jsonl"
+    if [[ -f "$ds" ]] && ! is_lfs_pointer "$ds"; then
+        return 0
+    fi
+    if [[ -f "$KIT_DIR/scripts/fetch_datasets.py" ]]; then
+        echo "[datasets] 档位 ${bucket} 数据集未就绪（缺失或仅 Git LFS 指针），自动下载..." >&2
+        python3 "$KIT_DIR/scripts/fetch_datasets.py" --dataset-dir "$DATASET_DIR" --buckets "$bucket"
+        if [[ -f "$ds" ]] && ! is_lfs_pointer "$ds"; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 # ---- bucket -> token 区间 ----
@@ -410,11 +465,16 @@ cmd_check() {
     fi
     echo "[check] datasets... (DATASET_DIR=$DATASET_DIR)"
     for f in 1k 9k 16k 32k 64k 128k 200k 512k 1m; do
-        if [[ -f "${DATASET_DIR}/perf_zh_${f}.jsonl" ]]; then
-            sz=$(du -h "${DATASET_DIR}/perf_zh_${f}.jsonl" | cut -f1)
-            echo "  OK: perf_zh_${f}.jsonl ($sz)"
+        local ds_path="${DATASET_DIR}/perf_zh_${f}.jsonl"
+        if [[ -f "$ds_path" ]]; then
+            if is_lfs_pointer "$ds_path"; then
+                echo "  [warn] 仅 Git LFS 指针（未下载真实数据）: perf_zh_${f}.jsonl — 请运行 bash thvv/quickstart.sh setup"
+            else
+                sz=$(du -h "$ds_path" | cut -f1)
+                echo "  OK: perf_zh_${f}.jsonl ($sz)"
+            fi
         else
-            echo "  [warn] 缺失: ${DATASET_DIR}/perf_zh_${f}.jsonl"
+            echo "  [warn] 缺失: ${ds_path}"
         fi
     done
     echo "[check] configs/.env..."
@@ -439,7 +499,10 @@ cmd_bench() {
     local n="${2:-500}"
     local p="${3:-10}"
     local ds="${DATASET_DIR}/perf_zh_${bucket}.jsonl"
-    [[ ! -f "$ds" ]] && { echo "数据集不存在: $ds"; exit 1; }
+    if ! ensure_dataset_ready "$bucket"; then
+        echo "[fail] 数据集未就绪: $ds（请运行 bash thvv/quickstart.sh setup 下载数据集）" >&2
+        exit 1
+    fi
     validate_conn || exit 1
 
     local range=($(bucket_range "$bucket"))
@@ -499,7 +562,8 @@ cmd_bench() {
         --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
         --out "$out/性能测试报告.html" \
-        2>&1 | tail -3 || echo "[warn] 报告生成失败，可手动运行: python3 scripts/gen_perf_dashboard.py --run-dir $out"
+        --summary-json "$out/perf_summary.json" \
+        2>&1 | tail -5 || echo "[warn] 报告生成失败，可手动运行: python3 scripts/gen_perf_dashboard.py --run-dir $out"
     local xlsx_name
     xlsx_name=$(perf_report_xlsx_name)
     echo "[report] 生成 Excel 指标报告 ..."
@@ -515,6 +579,7 @@ cmd_bench() {
         2>&1 | tail -3 || echo "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results --filter perf-${bucket}-${ts}"
     echo "[report] 📄 报告(HTML): $out/性能测试报告.html"
     echo "[report] 📊 报告(Excel): $out/$xlsx_name"
+    echo "[report] 📋 摘要(JSON): $out/perf_summary.json"
 }
 
 cmd_report() {
@@ -604,8 +669,8 @@ cmd_bench_all() {
     for label in "${bucket_arr[@]}"; do
         idx=$((idx+1))
         local ds="${DATASET_DIR}/perf_zh_${label}.jsonl"
-        if [[ ! -f "$ds" ]]; then
-            tlog "⚠ [$label] 数据集不存在: $ds，跳过"
+        if ! ensure_dataset_ready "$label"; then
+            tlog "⚠ [$label] 数据集未就绪: $ds，跳过"
             continue
         fi
 
@@ -672,7 +737,11 @@ cmd_bench_all() {
             tlog "        out=$out"
 
             # stdbuf 让 evalscope 输出无缓冲，tee 同时写日志和控制台（QCI 可实时看到进度）
-            stdbuf -oL -eL evalscope perf \
+            local -a _stdbuf_prefix=()
+            if command -v stdbuf >/dev/null 2>&1; then
+                _stdbuf_prefix=(stdbuf -oL -eL)
+            fi
+            "${_stdbuf_prefix[@]}" evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
         --tokenizer-path "$tok" \
         --url "$API_URL" --api-key "$API_KEY" \
@@ -716,8 +785,8 @@ cmd_bench_all() {
                 tlog "✅ [$label/p=$p] done → 成功率=${sr}%"
                 n_done=$((n_done+1))
 
-                # 成功率 < 阈值 → 早停该 bucket（用 awk 做浮点比较）
-                if [[ -n "$sr_min" ]] && echo "$sr_min <= 0" | bc | grep -q "^1$"; then
+                # 成功率 < 阈值 → 早停该 bucket（纯 awk 浮点比较，不依赖 bc）
+                if [[ -z "$sr_min" ]] || awk "BEGIN{exit !($sr_min <= 0)}"; then
                     :  # 阈值为 0，关闭早停
                 elif awk "BEGIN{exit !($sr < $sr_min)}"; then
                     tlog "🛑 [$label/p=$p] 成功率 ${sr}% < ${sr_min}%，停止该 bucket 剩余更高并发，切换下一个 bucket"
@@ -769,6 +838,7 @@ cmd_bench_all() {
         --admission-model "$ADMISSION_MODEL" \
         --admission-ratio "$ADMISSION_RATIO" \
         --out "$group_dir/性能测试报告.html" \
+        --summary-json "$group_dir/perf_summary.json" \
         2>&1 | tee -a "$group_log" || tlog "[warn] 报告生成失败，可手动运行: bash run.sh report --run-dir $group_dir"
     local xlsx_name
     xlsx_name=$(perf_report_xlsx_name)
@@ -795,6 +865,9 @@ cmd_bench_all() {
         tlog "📊 报告(Excel): $group_dir/$xlsx_name"
     else
         tlog "⚠ 报告(Excel) 未生成，原因见 $group_log"
+    fi
+    if [[ -f "$group_dir/perf_summary.json" ]]; then
+        tlog "📋 摘要(JSON): $group_dir/perf_summary.json"
     fi
 }
 

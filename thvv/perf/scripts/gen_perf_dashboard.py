@@ -426,7 +426,8 @@ def _fmt(v: Any, prec: int = 2, dash: str = '-') -> str:
 
 
 def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
-           model_hint: str = "", admission_model: str = "") -> str:
+           model_hint: str = "", admission_model: str = "",
+           summary_sink: Optional[dict] = None) -> str:
     groups = defaultdict(list)
     vendors = set()
     fail_items: List[dict] = []
@@ -657,6 +658,66 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
 
     P.append('<div class="footer">由 THVV · TokenHub Vendor Verifier 生成</div>')
     P.append("</body></html>")
+    if summary_sink is not None:
+        sla_model = admission_model or model_hint
+        rows_out = []
+        for bucket in sorted(groups, key=bucket_tokens):
+            for s in sorted(groups[bucket], key=lambda x: x["parallel"]):
+                sla = sla_map[id(s)]
+                rows_out.append({
+                    "bucket": bucket,
+                    "parallel": s["parallel"],
+                    "number": s["number"],
+                    "vendor": s.get("vendor") or "",
+                    "total_requests": s["total"],
+                    "success_requests": s["total"] - s["failed"],
+                    "failed_requests": s["failed"],
+                    "success_rate": round(s["success_rate"], 6),
+                    "ttft_avg_s": s.get("ttft_mean"),
+                    "ttft_p50_s": s.get("ttft_p50"),
+                    "ttft_p90_s": s.get("ttft_p90"),
+                    "ttft_p95_s": s.get("ttft_p95"),
+                    "ttft_p99_s": s.get("ttft_p99"),
+                    "ttlt_avg_s": s.get("ttlt_mean"),
+                    "ttlt_p50_s": s.get("ttlt_p50"),
+                    "ttlt_p90_s": s.get("ttlt_p90"),
+                    "ttlt_p95_s": s.get("ttlt_p95"),
+                    "rate_avg_tps": s.get("rate_mean"),
+                    "rate_p5_tps": s.get("rate_p5"),
+                    "rate_p50_tps": s.get("rate_p50"),
+                    "itl_avg_s": s.get("itl_mean"),
+                    "itl_p50_s": s.get("itl_p50"),
+                    "itl_p90_s": s.get("itl_p90"),
+                    "avg_prompt_tokens": s.get("prompt_tokens_mean"),
+                    "avg_completion_tokens": s.get("completion_tokens_mean"),
+                    "output_tps": s.get("output_tps"),
+                    "output_tpm": s.get("output_tpm"),
+                    "input_tpm": s.get("input_tpm"),
+                    "total_tpm": s.get("tpm"),
+                    "cache_hit_ratio": s.get("cache_hit_ratio"),
+                    "sla_pass": bool(sla["pass"]),
+                    "sla_violations": list(sla.get("violations") or []),
+                    "failure_reasons": dict(s.get("_failure_reasons") or {}),
+                })
+        summary_sink.clear()
+        summary_sink.update({
+            "title": title,
+            "model": model_hint,
+            "admission_model": sla_model,
+            "admission_model_matched": admission_model_key(sla_model) or None,
+            "admission_ratio": admission_ratio_text(),
+            "overall": {
+                "total_groups": len(all_stats),
+                "total_requests": overall_total,
+                "success_requests": overall_total - overall_fail,
+                "failed_requests": overall_fail,
+                "success_rate": round(overall_rate, 6),
+                "sla_pass": len(bad_stats) == 0 and overall_total > 0,
+                "sla_failed_groups": len(bad_stats),
+                "failure_reasons": dict(agg),
+            },
+            "results": rows_out,
+        })
     return "\n".join(P)
 
 
@@ -879,6 +940,8 @@ def main():
     ap.add_argument("--admission-ratio", default=None,
                     help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
                          f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
+    ap.add_argument("--summary-json", default="",
+                    help="可选：输出结构化 JSON 摘要路径（供大模型 Agent / CI 程序化读取）")
     args = ap.parse_args()
 
     if args.admission_ratio:
@@ -899,12 +962,19 @@ def main():
     if not dbs:
         raise SystemExit(f"未在 {root} 下找到 benchmark_data.db")
 
-    html = render(dbs, args.title, args.model, args.admission_model)
+    summary_data: Optional[dict] = {} if args.summary_json else None
+    html = render(dbs, args.title, args.model, args.admission_model, summary_sink=summary_data)
     out = args.out or os.path.join(root, "性能测试报告.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"✅ 仪表盘已生成: {os.path.abspath(out)}")
     print(f"   扫描到 {len(dbs)} 个并发组，大小 {os.path.getsize(out)/1024:.1f} KB")
+    if args.summary_json and summary_data is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(args.summary_json)), exist_ok=True)
+        with open(args.summary_json, "w", encoding="utf-8") as sf:
+            json.dump(summary_data, sf, ensure_ascii=False, indent=2)
+            sf.write("\n")
+        print(f"✅ JSON 摘要已生成: {os.path.abspath(args.summary_json)}")
 
 
 if __name__ == "__main__":
