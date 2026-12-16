@@ -264,6 +264,7 @@ def calc_stats(db_path, label, parallel, tpm_window_sec=60.0):
         "input": [], "output": [], "total": [], "qpm": []
     }
 
+    qps = len(success) / total_time_s if total_time_s > 0 else 0.0
     return {
         "数据集": label,
         "并发数": parallel,
@@ -316,6 +317,7 @@ def calc_stats(db_path, label, parallel, tpm_window_sec=60.0):
         "_tpm_trends": token_trends["total"],  # 兼容旧 HTML 逻辑
         "_qpm_trends": token_trends["qpm"],
         "_parallel": parallel,
+        "_qps": qps,
     }
 
 
@@ -566,6 +568,18 @@ def main():
     )
     ap.add_argument("--tpm-window-sec", type=float, default=60.0, help="TPM/QPM 趋势图滑动窗口秒数，默认 60")
     ap.add_argument("--no-tpm-html", action="store_true", help="不生成 TPM 趋势 HTML（默认与 xlsx 同名伴随生成）")
+    # 收益矩阵可选参数（也可通过环境变量 MONTHLY_COST / GPU_HOURLY_USD / INPUT_PRICE 等自动生效）
+    ap.add_argument("--monthly-cost", type=float, default=None, help="单台月租金（元/台·月，如 50000）")
+    ap.add_argument("--gpu-hourly-usd", type=float, default=None, help="单卡小时价（美元/卡·小时）")
+    ap.add_argument("--usd-cny-rate", type=float, default=None, help="汇率（人民币/美元，默认 6.69）")
+    ap.add_argument("--gpu-count", type=int, default=None, help="每台卡数（默认 8）")
+    ap.add_argument("--machine-name", default="", help="机型名称（如 B300 / H200）")
+    ap.add_argument("--input-price", type=float, default=None, help="输入（未命中）单价（元/百万 token）")
+    ap.add_argument("--cache-hit-price", type=float, default=None, help="缓存命中单价（元/百万 token）")
+    ap.add_argument("--output-price", type=float, default=None, help="输出单价（元/百万 token）")
+    ap.add_argument("--cache-hit-rate-override", default=None, help="可选：覆盖缓存命中率口径（如 0.859 或 85.9%%）")
+    ap.add_argument("--rev-bucket", default="", help="收益测算优先选用的压测档位（如 32k）")
+    ap.add_argument("--rev-parallel", type=int, default=None, help="收益测算优先选用的并发数（如 64）")
     args = ap.parse_args()
 
     if args.admission_ratio:
@@ -696,6 +710,68 @@ def main():
     sheet_model = args.admission_model or args.model or next(
         (r.get("_model") for r in rows if r.get("_model")), "")
     write_sla_sheet(wb, sheet_model)
+
+    # ── 收益成本与保本折数矩阵（当配置了 MONTHLY_COST / GPU_HOURLY_USD 时自动追加 3 张联动 sheet）──
+    try:
+        from calc_revenue import (
+            append_revenue_sheets,
+            compute_revenue_model,
+            revenue_config_from_env,
+            select_operating_point,
+        )
+        rev_cfg = revenue_config_from_env(
+            model_name=sheet_model,
+            overrides={
+                "monthly_cost": args.monthly_cost,
+                "gpu_hourly_usd": args.gpu_hourly_usd,
+                "usd_cny_rate": args.usd_cny_rate,
+                "gpu_count": args.gpu_count,
+                "machine_name": args.machine_name,
+                "input_price": args.input_price,
+                "cache_hit_price": args.cache_hit_price,
+                "output_price": args.output_price,
+                "cache_hit_rate_override": args.cache_hit_rate_override,
+                "rev_bucket": args.rev_bucket,
+                "rev_parallel": args.rev_parallel,
+            },
+        )
+        if rev_cfg is not None:
+            pts = [
+                {
+                    "bucket": r.get("_bucket"),
+                    "parallel": r.get("并发数"),
+                    "success_rate": r.get("成功率"),
+                    "avg_prompt_tokens": r.get("Avg Prompt Tokens"),
+                    "avg_completion_tokens": r.get("Avg Completion Tokens"),
+                    "cache_hit_ratio": r.get("Avg Cache Hit Ratio") or 0.0,
+                    "output_tps": r.get("Output TPS"),
+                    "qps": r.get("_qps"),
+                    "ttft_avg_s": r.get("Avg TTFT(s)"),
+                    "itl_avg_s": r.get("Avg ITL(s)"),
+                }
+                for r in rows
+            ]
+            pt = select_operating_point(pts, rev_cfg.get("rev_bucket", ""), rev_cfg.get("rev_parallel"))
+            if pt:
+                rev_model = compute_revenue_model(
+                    rev_cfg,
+                    avg_input_tokens=pt["avg_prompt_tokens"],
+                    avg_output_tokens=pt["avg_completion_tokens"],
+                    cache_hit_ratio=pt["cache_hit_ratio"],
+                    qps=pt["qps"],
+                    point_meta=pt,
+                )
+                append_revenue_sheets(wb, rev_model)
+                be30 = rev_model["breakeven_discount_by_load"].get("30%")
+                be50 = rev_model["breakeven_discount_by_load"].get("50%")
+                print(
+                    f"     收益矩阵: 已追加「收益参数 / 收益矩阵 / 收益明细」"
+                    f"（月租金={rev_model['derived']['monthly_cost_wan']:.2f}万, "
+                    f"QPS={pt['qps']:.2f}, 30%负载保本={f'{be30:.2f}折' if be30 else '-'}, "
+                    f"50%负载保本={f'{be50:.2f}折' if be50 else '-'}）"
+                )
+    except Exception as exc:
+        print(f"[warn] 收益矩阵 sheet 生成跳过: {exc}", file=sys.stderr)
 
     out_path = Path(args.out) if args.out else (
         root / f"性能测试报告_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"

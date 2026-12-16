@@ -594,6 +594,14 @@ cmd_bg() {
     exec bash "$KIT_DIR/bg.sh" "$@"
 }
 
+# ---- 单机收益成本与保本折数测算 ----
+cmd_revenue() {
+    load_env_non_clobber configs/.env
+    local perf_py
+    perf_py=$(resolve_perf_python)
+    "${perf_py:-python3}" "$KIT_DIR/perf/scripts/calc_revenue.py" "$@"
+}
+
 # ---- 采集环境信息 ----
 cmd_env_info() {
     load_env_non_clobber configs/.env
@@ -756,6 +764,7 @@ main() {
         setup)     cmd_setup "$@" ;;
         uninstall) cmd_uninstall "$@" ;;
         bg)        cmd_bg "$@" ;;
+        revenue)   cmd_revenue "$@" ;;
         env-info)  cmd_env_info "$@" ;;
         check)     cmd_check "$@" ;;
         install)   cmd_install "$@" ;;

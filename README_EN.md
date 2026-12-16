@@ -79,6 +79,21 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
   --limit 30 --repeats 1 --eval_batch_size 10
 ```
 
+### Automatic Breakeven Discount & Revenue Matrix
+
+Pass `--monthly-cost` (CNY/node·month, e.g. `50000`) or `--gpu-hourly-usd` + `--usd-cny-rate` together with token pricing (`--input-price`, `--cache-hit-price`, `--output-price`) to automatically embed a **3-sheet live-formula revenue matrix** (`收益参数` / `收益矩阵` / `收益明细`) into `性能测试报告.xlsx`, a heatmap section into `性能测试报告.html`, and a `revenue` block into `perf_summary.json`:
+
+```bash
+# Attach directly to a benchmark run
+yuanji-bench perf bench-all \
+  --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "glm-5.3" \
+  --monthly-cost 50000 --gpu-count 8 --input-price 8 --cache-hit-price 2 --output-price 28
+
+# Or run standalone on an existing benchmark directory
+yuanji-bench revenue --run-dir thvv/perf/results/_group_<ts> \
+  --model glm-5.3 --monthly-cost 50000 --input-price 8 --cache-hit-price 2 --output-price 28
+```
+
 ---
 
 ## 3. Let Your LLM / AI Agent Run Benchmarks Automatically

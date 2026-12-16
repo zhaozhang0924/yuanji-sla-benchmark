@@ -51,6 +51,24 @@ _PERF_FLAG_TO_ENV: Dict[str, str] = {
     "--tpm-budget": "TPM_BUDGET",
     "--region": "REGION",
     "--tokenizer-source": "TOKENIZER_SOURCE",
+    # 收益成本与保本折数测算参数（设置后压测报告自动附带收益矩阵）
+    "--monthly-cost": "MONTHLY_COST",
+    "--gpu-hourly-usd": "GPU_HOURLY_USD",
+    "--usd-cny-rate": "USD_CNY_RATE",
+    "--gpu-count": "GPU_COUNT",
+    "--monthly-hours": "MONTHLY_HOURS",
+    "--machine-name": "MACHINE_NAME",
+    "--input-price": "INPUT_PRICE",
+    "--cache-hit-price": "CACHE_HIT_PRICE",
+    "--output-price": "OUTPUT_PRICE",
+    "--cache-write-5m-price": "CACHE_WRITE_5M_PRICE",
+    "--cache-write-1h-price": "CACHE_WRITE_1H_PRICE",
+    "--cache-write-1h-ratio": "CACHE_WRITE_1H_RATIO",
+    "--cache-hit-rate-override": "CACHE_HIT_RATE_OVERRIDE",
+    "--rev-bucket": "REV_BUCKET",
+    "--rev-parallel": "REV_PARALLEL",
+    "--load-rates": "REVENUE_LOAD_RATES",
+    "--discounts": "REVENUE_DISCOUNTS",
 }
 
 _EVAL_FLAG_TO_ENV: Dict[str, str] = {
@@ -139,7 +157,7 @@ def _run_subcommand(cmd: str, args: List[str]) -> int:
     if cmd == "perf":
         args, extra_env = _extract_perf_flags(args)
         if args:
-            if args[0] in ("bench", "bench-all", "report", "check"):
+            if args[0] in ("bench", "bench-all", "report", "check", "revenue"):
                 pass
             elif args[0] == "all":
                 args = ["bench-all"] + args[1:]
@@ -175,7 +193,13 @@ def _help() -> int:
                yuanji-bench eval list
                yuanji-bench eval bench arxivmath --url ... --api-key ... --model ...
 
-  4. uninstall 一键停止所有后台压测/评测任务并卸载全部服务与虚拟环境
+  4. revenue   单机收益成本与保本折数自动测算（生成 收益参数/收益矩阵/收益明细 Excel）
+               yuanji-bench revenue --run-dir thvv/perf/results/_group_<ts> \\
+                 --model glm-5.3 --monthly-cost 50000 --input-price 8 --cache-hit-price 2 --output-price 28
+               # 也可直接在 perf bench-all 时传入 --monthly-cost / --input-price / --output-price，
+               # 压测报告（HTML + Excel + perf_summary.json）将自动附带收益矩阵！
+
+  5. uninstall 一键停止所有后台压测/评测任务并卸载全部服务与虚拟环境
                yuanji-bench uninstall                # 停止服务 + 卸载环境与命令（保留报告）
                yuanji-bench uninstall --purge        # 彻底清空：连同数据集与全部报告一并清除
 
@@ -189,6 +213,9 @@ perf 支持的 CLI 覆盖参数（优先级: CLI 参数 > 环境变量 > thvv/co
   --url / --api-key / --model / --protocol (openai|anthropic) / --tokenizer
   --buckets / --concurrency / --cooldown / --sr-min / --warmup-num / --tpm-budget
   --admission-model / --admission-ratio / --client / --temperature / --region
+  收益矩阵参数: --monthly-cost (元/台·月) / --gpu-hourly-usd / --usd-cny-rate / --gpu-count
+               --machine-name / --input-price / --cache-hit-price / --output-price
+               --cache-hit-rate-override / --rev-bucket / --rev-parallel
 """)
     return 0
 
@@ -205,11 +232,11 @@ def main(argv: List[str] | None = None) -> int:
 
     if cmd in ("perf", "eval"):
         return _run_subcommand(cmd, rest)
-    if cmd in ("setup", "uninstall", "bg", "env-info", "check", "install"):
+    if cmd in ("setup", "uninstall", "bg", "revenue", "env-info", "check", "install"):
         return _run_quickstart(cmd, rest)
 
     print(f"未知命令: {cmd}", file=sys.stderr)
-    print("可用命令: setup, uninstall, bg, env-info, check, install, perf, eval", file=sys.stderr)
+    print("可用命令: setup, uninstall, bg, revenue, env-info, check, install, perf, eval", file=sys.stderr)
     print("详细用法: yuanji-bench --help", file=sys.stderr)
     return 1
 

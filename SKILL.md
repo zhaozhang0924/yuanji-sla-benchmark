@@ -83,6 +83,10 @@ Useful optional flags:
 - `--sr-min 99` — early-stop higher concurrencies in a bucket once success rate drops below threshold.
 - `--admission-model <canonical_model>` and `--admission-ratio 0.6` — SLA baseline check.
 - `--client "<vendor_or_deployment_tag>"` — label stamped into Excel report filename.
+- **Revenue / breakeven discount flags** (when provided, automatically adds `收益参数`/`收益矩阵`/`收益明细` live-formula sheets to Excel, a revenue matrix section to HTML, and `revenue` to `perf_summary.json`):
+  - `--monthly-cost 50000` (CNY/node·month) or `--gpu-hourly-usd 6 --usd-cny-rate 6.69`
+  - `--gpu-count 8 --machine-name <name> --input-price 8 --cache-hit-price 2 --output-price 28`
+  - Standalone post-hoc calculation: `yuanji-bench revenue --run-dir <dir> --monthly-cost 50000 --input-price 8 --cache-hit-price 2 --output-price 28`
 
 Optional quality evaluation (runs automatically in isolated `.venv-eval` with `evalscope==1.9.0`):
 ```bash

@@ -164,6 +164,7 @@ def compute_stats(rows: List[dict]) -> dict:
     wall = (max(ends) - min(starts)) if starts and ends and max(ends) > min(starts) else 0.0
     output_tps = (total_out / wall) if wall > 0 else None
     input_tps = (total_in / wall) if wall > 0 else None
+    qps = (len(ok_rows) / wall) if wall > 0 else None
     tpm = (output_tps + input_tps) * 60 if (output_tps is not None and input_tps is not None) else None
     lat_mean = _mean(lat)
 
@@ -206,6 +207,7 @@ def compute_stats(rows: List[dict]) -> dict:
         "cache_hit_ratio": (_hp / 100) if (_hp := next((r.get("_cache_hit_pct") for r in ok_rows if r.get("_cache_hit_pct") is not None), None)) is not None else None,
         # 吞吐（墙钟口径）与总时延
         "avg_total_ms": (lat_mean * 1000) if lat_mean is not None else None,
+        "qps": qps,
         "output_tps": output_tps,
         "input_tps": input_tps,
         "output_tpm": (output_tps * 60) if output_tps is not None else None,
@@ -656,6 +658,46 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     if fail_items:
         P.append(render_failure_details(fail_items))
 
+    # ── 五、单机收益成本与保本折数矩阵（配置 MONTHLY_COST / GPU_HOURLY_USD 时自动渲染）──
+    rev_result: Optional[dict] = None
+    try:
+        from calc_revenue import (
+            compute_revenue_model,
+            render_revenue_html_section,
+            revenue_config_from_env,
+            select_operating_point,
+        )
+        rev_cfg = revenue_config_from_env(model_name=admission_model or model_hint)
+        if rev_cfg is not None:
+            pts = [
+                {
+                    "bucket": s.get("bucket"),
+                    "parallel": s.get("parallel"),
+                    "success_rate": s.get("success_rate"),
+                    "avg_prompt_tokens": s.get("prompt_tokens_mean"),
+                    "avg_completion_tokens": s.get("completion_tokens_mean"),
+                    "cache_hit_ratio": s.get("cache_hit_ratio") or 0.0,
+                    "output_tps": s.get("output_tps"),
+                    "qps": s.get("qps"),
+                    "ttft_avg_s": s.get("ttft_mean"),
+                    "itl_avg_s": s.get("itl_mean"),
+                }
+                for s in all_stats
+            ]
+            pt = select_operating_point(pts, rev_cfg.get("rev_bucket", ""), rev_cfg.get("rev_parallel"))
+            if pt:
+                rev_result = compute_revenue_model(
+                    rev_cfg,
+                    avg_input_tokens=pt["avg_prompt_tokens"],
+                    avg_output_tokens=pt["avg_completion_tokens"],
+                    cache_hit_ratio=pt["cache_hit_ratio"],
+                    qps=pt["qps"],
+                    point_meta=pt,
+                )
+                P.append(render_revenue_html_section(rev_result, chapter_num="五" if fail_items else "四"))
+    except Exception as exc:
+        print(f"[warn] HTML 收益矩阵章节跳过: {exc}", file=sys.stderr)
+
     P.append('<div class="footer">由 THVV · TokenHub Vendor Verifier 生成</div>')
     P.append("</body></html>")
     if summary_sink is not None:
@@ -673,15 +715,16 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
                     "success_requests": s["total"] - s["failed"],
                     "failed_requests": s["failed"],
                     "success_rate": round(s["success_rate"], 6),
+                    "qps": s.get("qps"),
                     "ttft_avg_s": s.get("ttft_mean"),
                     "ttft_p50_s": s.get("ttft_p50"),
                     "ttft_p90_s": s.get("ttft_p90"),
                     "ttft_p95_s": s.get("ttft_p95"),
                     "ttft_p99_s": s.get("ttft_p99"),
-                    "ttlt_avg_s": s.get("ttlt_mean"),
-                    "ttlt_p50_s": s.get("ttlt_p50"),
-                    "ttlt_p90_s": s.get("ttlt_p90"),
-                    "ttlt_p95_s": s.get("ttlt_p95"),
+                    "ttlt_avg_s": s.get("latency_mean"),
+                    "ttlt_p50_s": s.get("latency_p50"),
+                    "ttlt_p90_s": s.get("latency_p90"),
+                    "ttlt_p95_s": s.get("latency_p95"),
                     "rate_avg_tps": s.get("rate_mean"),
                     "rate_p5_tps": s.get("rate_p5"),
                     "rate_p50_tps": s.get("rate_p50"),
@@ -718,6 +761,8 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
             },
             "results": rows_out,
         })
+        if rev_result is not None:
+            summary_sink["revenue"] = rev_result
     return "\n".join(P)
 
 

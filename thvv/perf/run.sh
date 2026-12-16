@@ -588,6 +588,12 @@ cmd_report() {
     python3 scripts/gen_perf_dashboard.py "$@"
 }
 
+cmd_revenue() {
+    # 单机收益成本与保本折数测算：参数直接透传给 calc_revenue.py
+    # 例: bash run.sh revenue --run-dir results/_group_20261216-1000 --monthly-cost 50000 --input-price 8 --cache-hit-price 2 --output-price 28
+    python3 scripts/calc_revenue.py "$@"
+}
+
 # ---- 并发梯度 → 默认请求数 ----
 parallel_number() {
     case "$1" in
@@ -879,6 +885,7 @@ main() {
         bench)     cmd_bench "$@" ;;
         bench-all) cmd_bench_all "$@" ;;
         report)    cmd_report "$@" ;;
+        revenue)   cmd_revenue "$@" ;;
         *) sed -n '2,25p' "$0" | grep -E '^# '; exit 0 ;;
     esac
 }

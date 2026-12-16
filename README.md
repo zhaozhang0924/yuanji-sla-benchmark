@@ -111,6 +111,37 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
 
 > 需要 LLM Judge 的数据集（`hle` / `simple_qa`）需额外传 `--judge_api_key <KEY>`；详见 [`thvv/eval/README.md`](./thvv/eval/README.md) 与效果验收标准 [`thvv/eval/效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx)。
 
+### 4. 自动算保本折数 & 生成单机收益矩阵报告（可选）
+
+支持按**单台月租金**（如 `50000` 元/台·月）或**卡时价 × 汇率**（如 `6 USD/卡·时 × 6.69`）结合模型官方输入/缓存命中/输出单价，自动算出各负载率（20%–60%）下的**保本折数**、各折扣（1–10 折）下的**保本负载率**与**月利润矩阵（万元/台·月）**：
+
+- **压测时自动出收益矩阵**：只需在 `perf bench` / `perf bench-all` 中附加 `--monthly-cost`（或 `--gpu-hourly-usd`）及价格参数，生成的 **`性能测试报告.xlsx`** 会自动追加三张带动态联动公式的工作表（`收益参数`、`收益矩阵`、`收益明细`），**`性能测试报告.html`** 会自动新增「单机收益成本与保本折数矩阵」章节，**`perf_summary.json`** 也会附带完整 `revenue` 结构化字段：
+  ```bash
+  yuanji-bench-bg start perf bench-all \
+    --url "http://127.0.0.1:18000/v1/chat/completions" \
+    --api-key "EMPTY" \
+    --model "glm-5.3" \
+    --machine-name "RTX-PRO-6000" \
+    --monthly-cost 50000 --gpu-count 8 \
+    --input-price 8 --cache-hit-price 2 --output-price 28
+  ```
+- **对已有压测结果单独算折数 & 出表**（或手工输入 QPS/Token 快速测算）：
+  ```bash
+  # 基于已有压测目录直接算折数并导出《单机收益矩阵报告.xlsx》
+  yuanji-bench revenue \
+    --run-dir thvv/perf/results/_group_<时间戳> \
+    --model glm-5.3 \
+    --monthly-cost 50000 --gpu-count 8 \
+    --input-price 8 --cache-hit-price 2 --output-price 28
+
+  # 按卡时价 + 汇率测算（如 B300 8 卡 @ $6/卡·时）
+  yuanji-bench revenue \
+    --model GLM-5.3 --machine-name B300 \
+    --qps 9.5612 --avg-input 33374 --avg-output 516 --cache-hit-rate 0.859 \
+    --gpu-hourly-usd 6 --usd-cny-rate 6.69 --gpu-count 8 \
+    --input-price 8 --cache-hit-price 2 --output-price 28
+  ```
+
 ### 默认全量性能压测矩阵与常用参数
 
 `bench-all` 默认跑 **8 个输入长度档位（`1k ~ 512k`）**，各档位按能力上限自动裁剪并发梯度，并在每组测量前自动执行仅 prefill 的短预热（`WARMUP_MAX_TOKENS=1`）：
@@ -207,8 +238,8 @@ yuanji-bench uninstall --remove-repo
 | 产物 | 用途 | 内容说明 |
 |---|---|---|
 | `perf_summary.json` | **Agent / CI 程序读取** | 结构化 JSON：总体成功率、SLA 结论、各档位×并发 TTFT/TTLT/Rate/ITL/TPS/TPM/缓存命中率、SLA 违规项与失败分类 |
-| `性能测试报告.html` | **人类阅读版** | 单文件离线可开：总体结论 + SLA 标红 + 37 列并发梯度对比矩阵 + 失败分析 + 逐条失败请求 Body/响应明细 |
-| `性能测试报告[-供应商].xlsx` | **交付归档版** | 指标交付表（与 HTML 同口径，SLA 不达标整行标红）+ SLA 判定标准 Sheet |
+| `性能测试报告.html` | **人类阅读版** | 单文件离线可开：总体结论 + SLA 标红 + 37 列并发梯度对比矩阵 + 失败分析 + 逐条失败请求明细（配置成本参数时自动附带收益矩阵章节） |
+| `性能测试报告[-供应商].xlsx` | **交付归档版** | 指标交付表 + SLA 判定标准 Sheet（配置成本参数时自动追加带联动公式的 `收益参数`、`收益矩阵`、`收益明细` 三张表） |
 | `env_info.json` | **环境快照** | `thvv/perf/results/env_info.json`：OS / CPU / 内存 / 磁盘 / GPU / 网络区域 / perf & eval 环境与数据集状态 |
 
 中途中断后，已落盘的 `benchmark_data.db` 不会丢失，可补出全部报告：
