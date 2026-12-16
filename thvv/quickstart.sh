@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # ============================================================
-# THVV / Yuanji SLA Benchmark — 一键启动脚本
+# THVV / Yuanji SLA Benchmark — 一键启动与卸载脚本
 # ============================================================
 # 用法：
-#   bash quickstart.sh setup [options]              # 一键初始化（默认 perf；--all 安装 perf+eval 全部环境与数据集）
+#   bash quickstart.sh setup [--all]                # 一键初始化（自动建隔离 venv + 注册全局命令 + 下数据集 + 采环境信息）
+#   bash quickstart.sh uninstall [--purge]          # 一键停止后台压测/评测任务并卸载全部服务与虚拟环境
 #   bash quickstart.sh env-info [--json]            # 采集并打印机器/网络/依赖/数据集环境信息
 #   bash quickstart.sh check                        # 环境与配置检查（同时检查 perf 与 eval）
 #   bash quickstart.sh install                      # 安装 perf + eval（独立隔离 venv）全部 Python 依赖
+#   bash quickstart.sh bg start|status|logs|stop    # 后台压测/评测任务管理（同 yuanji-bench-bg）
 #   bash quickstart.sh perf bench <bucket> [N] [P]  # 单档压测
 #   bash quickstart.sh perf bench-all               # 全档位 × 并发梯度压测
 #   bash quickstart.sh perf report [args...]        # 补生成报告
 #   bash quickstart.sh eval bench <datasets>        # 效果评测（自动使用独立 evalscope==1.9.0 环境）
 #   bash quickstart.sh eval list                    # 列出支持的数据集
 #
-# 配置优先级：命令行/环境变量 > configs/.env
-#   PROTOCOL=openai      → OpenAI Chat Completions
-#   PROTOCOL=anthropic   → Anthropic Messages / Claude 系列
+# 配置优先级：CLI 参数 > 环境变量 > configs/.env
 # ============================================================
 set -euo pipefail
 
@@ -43,7 +43,24 @@ find_uv() {
     fi
 }
 
-# ---- 解析 perf / eval 各自独立的 Python 解释器（避免 evalscope 版本冲突）----
+# ---- 挑选合适的基础 Python（优先 3.11 / 3.12，避免过新版本缺 wheel）----
+find_base_python() {
+    local cand
+    for cand in \
+        /opt/python/cpython-3.11*/bin/python3 \
+        /opt/python/cpython-3.12*/bin/python3 \
+        "$(command -v python3.11 2>/dev/null || true)" \
+        "$(command -v python3.12 2>/dev/null || true)" \
+        "$(command -v python3 2>/dev/null || true)"; do
+        if [[ -n "$cand" && -x "$cand" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    echo ""
+}
+
+# ---- 解析 perf / eval 各自独立的 Python 解释器（避免污染宿主机及 evalscope 版本冲突）----
 resolve_perf_python() {
     if [[ -n "${THVV_PERF_PYTHON:-}" && -x "${THVV_PERF_PYTHON}" ]]; then
         echo "$THVV_PERF_PYTHON"
@@ -58,13 +75,43 @@ resolve_perf_python() {
     fi
 }
 
+ensure_perf_venv() {
+    if [[ -n "${THVV_PERF_PYTHON:-}" && -x "${THVV_PERF_PYTHON}" ]]; then
+        echo "$THVV_PERF_PYTHON"
+        return 0
+    fi
+    if [[ -x "$REPO_ROOT/.venv-perf/bin/python" ]]; then
+        echo "$REPO_ROOT/.venv-perf/bin/python"
+        return 0
+    fi
+    if [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
+        echo "$REPO_ROOT/.venv/bin/python"
+        return 0
+    fi
+
+    local venv_dir="$REPO_ROOT/.venv"
+    local uv_bin base_py
+    uv_bin=$(find_uv)
+    base_py=$(find_base_python)
+    if [[ -z "$base_py" ]]; then
+        echo -e "  ${RED}✗ 未找到 python3，请先安装 Python >= 3.10${NC}" >&2
+        return 1
+    fi
+
+    echo -e "  ${BLUE}→ 创建独立性能压测环境 ${venv_dir}（不污染宿主机 / SGLang / vLLM Python）...${NC}" >&2
+    if [[ -n "$uv_bin" ]]; then
+        "$uv_bin" venv --python "$base_py" "$venv_dir" >&2
+    else
+        "$base_py" -m venv "$venv_dir" >&2
+    fi
+    echo "$venv_dir/bin/python"
+}
+
 resolve_eval_python() {
     if [[ -n "${THVV_EVAL_PYTHON:-}" && -x "${THVV_EVAL_PYTHON}" ]]; then
         echo "$THVV_EVAL_PYTHON"
     elif [[ -x "$REPO_ROOT/.venv-eval/bin/python" ]]; then
         echo "$REPO_ROOT/.venv-eval/bin/python"
-    elif [[ -x "/opt/venvs/eval/bin/python" ]]; then
-        echo "/opt/venvs/eval/bin/python"
     else
         echo ""
     fi
@@ -79,11 +126,13 @@ ensure_eval_venv() {
     fi
 
     local venv_dir="$REPO_ROOT/.venv-eval"
-    local uv_bin
+    local uv_bin base_py
     uv_bin=$(find_uv)
-    local base_py
-    base_py=$(resolve_perf_python)
-    [[ -z "$base_py" ]] && base_py="python3"
+    base_py=$(find_base_python)
+    if [[ -z "$base_py" ]]; then
+        echo -e "  ${RED}✗ 未找到 python3，请先安装 Python >= 3.10${NC}" >&2
+        return 1
+    fi
 
     echo -e "  ${BLUE}→ 创建独立质量评测环境 ${venv_dir}（隔离 evalscope==1.9.0，不与 perf 冲突）...${NC}" >&2
     if [[ -n "$uv_bin" ]]; then
@@ -92,6 +141,40 @@ ensure_eval_venv() {
         "$base_py" -m venv "$venv_dir" >&2
     fi
     echo "$venv_dir/bin/python"
+}
+
+# ---- 安装全局命令 yuanji-bench / yuanji-bench-bg ----
+install_global_shims() {
+    local bin_dir=""
+    if [[ -w /usr/local/bin ]]; then
+        bin_dir="/usr/local/bin"
+    else
+        bin_dir="$HOME/.local/bin"
+        mkdir -p "$bin_dir"
+    fi
+
+    local perf_py
+    perf_py=$(resolve_perf_python)
+
+    cat > "$bin_dir/yuanji-bench" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="$(dirname "$perf_py"):\$PATH"
+exec "$perf_py" "$KIT_DIR/cli.py" "\$@"
+EOF
+    chmod +x "$bin_dir/yuanji-bench"
+
+    cat > "$bin_dir/yuanji-bench-bg" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec bash "$KIT_DIR/bg.sh" "\$@"
+EOF
+    chmod +x "$bin_dir/yuanji-bench-bg"
+
+    echo -e "  ${GREEN}✓ 全局命令已注册: ${bin_dir}/yuanji-bench, ${bin_dir}/yuanji-bench-bg${NC}"
+    if [[ ":$PATH:" != *":$bin_dir:"* ]]; then
+        echo -e "  ${YELLOW}提示: 请将 ${bin_dir} 加入 PATH（export PATH=\"${bin_dir}:\$PATH\"）${NC}"
+    fi
 }
 
 # ---- 加载 .env（不覆盖已设置的环境变量，保持 环境变量 > .env 优先级）----
@@ -226,7 +309,7 @@ PY
         }
     elif "$py_bin" -m pip --version &>/dev/null; then
         "$py_bin" -m pip install -r "$req_file" -q --root-user-action=ignore || {
-            echo -e "  ${RED}✗ $label 依赖安装失败（如遇 externally-managed-environment 请先激活 venv）${NC}" >&2
+            echo -e "  ${RED}✗ $label 依赖安装失败${NC}" >&2
             return 1
         }
     else
@@ -236,7 +319,6 @@ PY
     echo -e "  ${GREEN}✓ $label 依赖安装成功${NC}"
 }
 
-# ---- 兼容旧调用 ----
 ensure_requirements() {
     local req_file="$1"
     local label="$2"
@@ -250,6 +332,7 @@ cmd_setup() {
     local with_eval=0
     local skip_datasets=0
     local skip_tokenizer=0
+    local skip_shims=0
     local fetch_all=0
     local buckets_arg=""
     local eval_datasets_arg=""
@@ -266,6 +349,7 @@ cmd_setup() {
             --with-eval)      with_eval=1; shift ;;
             --skip-datasets)  skip_datasets=1; shift ;;
             --skip-tokenizer) skip_tokenizer=1; shift ;;
+            --no-global-bin)  skip_shims=1; shift ;;
             --buckets)        buckets_arg="${2:-}"; shift 2 ;;
             --eval-datasets)  eval_datasets_arg="${2:-}"; with_eval=1; shift 2 ;;
             --base-url)       base_url_arg="${2:-}"; shift 2 ;;
@@ -274,14 +358,15 @@ cmd_setup() {
                 echo "用法: bash quickstart.sh setup [options]"
                 echo ""
                 echo "选项:"
-                echo "  --all                     全量初始化：perf + 独立 eval 环境（evalscope==1.9.0）+"
-                echo "                            性能 1k~1m 全 9 档数据集 + 分词器 + 核心质量评测数据集"
+                echo "  --all                     全量初始化：隔离 perf + 隔离 eval 环境（evalscope==1.9.0）+"
+                echo "                            全局命令(yuanji-bench/yuanji-bench-bg) + 性能 1k~1m 全 9 档 + 质量评测核心数据集"
                 echo "  --with-eval               安装独立 eval 环境并预下载核心质量评测数据集（perf 仍默认 1k~512k）"
                 echo "  --buckets \"1k 9k\"         仅下载指定档位性能压测数据集"
                 echo "  --eval-datasets \"a,b\"     仅预下载指定质量评测数据集（自动开启 --with-eval）"
                 echo "  --base-url URL            从自定义镜像基地址下载性能压测数据集"
                 echo "  --skip-datasets           跳过全部数据集下载"
                 echo "  --skip-tokenizer          跳过 tokenizer 预下载"
+                echo "  --no-global-bin           不安装全局命令 yuanji-bench / yuanji-bench-bg"
                 echo "  --env-out PATH            环境信息 JSON 输出路径（默认 thvv/perf/results/env_info.json）"
                 return 0
                 ;;
@@ -293,13 +378,6 @@ cmd_setup() {
     done
 
     load_env_non_clobber configs/.env
-
-    local perf_py
-    perf_py=$(resolve_perf_python)
-    if [[ -z "$perf_py" ]]; then
-        echo -e "  ${RED}✗ 未找到 python3，请先安装 Python >= 3.10${NC}" >&2
-        return 1
-    fi
 
     local total_steps=4
     [[ "$with_eval" -eq 1 ]] && total_steps=5
@@ -314,8 +392,13 @@ cmd_setup() {
     echo -e "${BLUE}============================================================${NC}"
 
     step=$((step + 1))
-    echo -e "\n${BLUE}[${step}/${total_steps}] 检查并安装性能压测（perf）依赖...${NC}"
+    echo -e "\n${BLUE}[${step}/${total_steps}] 初始化独立性能压测（perf）环境与依赖...${NC}"
+    local perf_py
+    perf_py=$(ensure_perf_venv)
     ensure_requirements_for_python "$perf_py" "$KIT_DIR/perf/requirements.txt" "性能压测"
+    if [[ "$skip_shims" -eq 0 ]]; then
+        install_global_shims
+    fi
 
     local eval_py=""
     if [[ "$with_eval" -eq 1 ]]; then
@@ -370,23 +453,145 @@ cmd_setup() {
 
     echo ""
     echo -e "${GREEN}✅ 初始化完成！下一步可直接一条命令开始评测：${NC}"
-    if [[ -f "/.dockerenv" && ! -x "/usr/local/bin/yuanji-bench" ]]; then
-        echo -e "  # 性能全量压测:"
-        echo -e "  docker compose run --rm bench perf bench-all --url \"https://你的服务地址/v1/chat/completions\" --api-key \"你的密钥\" --model \"你的模型名\""
-        if [[ "$with_eval" -eq 1 ]]; then
-            echo -e "  # 质量评测:"
-            echo -e "  API_URL=\"https://你的服务地址/v1/chat/completions\" API_KEY=\"你的密钥\" MODEL_NAME=\"你的模型名\" docker compose run --rm bench eval bench arxivmath"
+    echo -e "  # 后台全量性能压测（断开 SSH 不中断）:"
+    echo -e "  yuanji-bench-bg start perf bench-all --url \"http://127.0.0.1:8000/v1/chat/completions\" --api-key \"EMPTY\" --model \"你的模型名\""
+    if [[ "$with_eval" -eq 1 ]]; then
+        echo -e "  # 后台质量评测:"
+        echo -e "  yuanji-bench-bg start eval bench arxivmath --url \"http://127.0.0.1:8000/v1/chat/completions\" --api-key \"EMPTY\" --model \"你的模型名\""
+    fi
+    echo -e "  # 卸载所有后台任务与环境:"
+    echo -e "  yuanji-bench uninstall          # 保留报告，清理服务与虚拟环境（加 --purge 连同数据集与报告一并清除）"
+}
+
+# ---- 一键卸载所有服务、后台任务、全局命令与隔离虚拟环境 ----
+cmd_uninstall() {
+    local purge=0
+    local remove_repo=0
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --purge|--all) purge=1; shift ;;
+            --remove-repo) purge=1; remove_repo=1; shift ;;
+            -y|--yes)      shift ;;
+            -h|--help)
+                echo "用法: yuanji-bench uninstall [options]"
+                echo "  或: bash thvv/quickstart.sh uninstall [options]"
+                echo ""
+                echo "默认行为："
+                echo "  1. 停止所有运行中的后台压测/评测任务（yuanji-bench-bg 及本仓库 venv 起的 evalscope 进程）"
+                echo "  2. 移除全局命令（/usr/local/bin 与 ~/.local/bin 下的 yuanji-bench / yuanji-bench-bg）"
+                echo "  3. 删除隔离虚拟环境（.venv / .venv-perf / .venv-eval）与运行缓存（thvv/perf/.cache）"
+                echo "  4. 默认保留已生成的测试报告（thvv/perf/results、thvv/eval/results）"
+                echo ""
+                echo "选项:"
+                echo "  --purge, --all   彻底清理：同时删除已下载的性能/质量数据集缓存、全部报告/日志及 configs/.env"
+                echo "  --remove-repo    执行 --purge 并删除整个仓库目录（${REPO_ROOT}）"
+                return 0
+                ;;
+            *)
+                echo -e "${RED}未知 uninstall 参数: $1${NC}" >&2
+                return 1
+                ;;
+        esac
+    done
+
+    echo -e "${BLUE}============================================================${NC}"
+    echo -e "${BLUE}  Yuanji SLA Benchmark — 一键卸载服务与环境${NC}"
+    echo -e "${BLUE}============================================================${NC}"
+
+    # 1. 停止所有后台任务和残留评测进程
+    echo -e "\n${BLUE}[1/4] 停止所有后台压测/评测服务与进程...${NC}"
+    if [[ -f "$KIT_DIR/bg.sh" ]]; then
+        bash "$KIT_DIR/bg.sh" stop-all || true
+    fi
+    # 清理可能绕过 bg.sh 直接启动的本仓库 venv 内 evalscope / run_eval 进程
+    local pids=""
+    pids=$(ps -eo pid=,args= 2>/dev/null | awk -v root="$REPO_ROOT" '
+        index($0, root) > 0 && ($0 ~ /evalscope|run_eval\.py|perf\/run\.sh|eval\/run\.sh/) { print $1 }
+    ' | grep -v "^$$\$" || true)
+    if [[ -n "$pids" ]]; then
+        local p
+        for p in $pids; do
+            [[ "$p" == "$$" || "$p" == "$PPID" ]] && continue
+            kill -TERM "$p" 2>/dev/null || true
+            echo "  ✓ 已终止残留进程 PID=$p"
+        done
+        sleep 1
+        for p in $pids; do
+            [[ "$p" == "$$" || "$p" == "$PPID" ]] && continue
+            kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || true
+        done
+    else
+        echo "  ✓ 无残留压测/评测进程"
+    fi
+
+    # 2. 移除全局命令
+    echo -e "\n${BLUE}[2/4] 移除全局 CLI 命令...${NC}"
+    local bin_removed=0
+    local f
+    for f in /usr/local/bin/yuanji-bench /usr/local/bin/yuanji-bench-bg \
+             "$HOME/.local/bin/yuanji-bench" "$HOME/.local/bin/yuanji-bench-bg"; do
+        if [[ -e "$f" || -L "$f" ]]; then
+            rm -f "$f" 2>/dev/null && {
+                echo "  ✓ 已删除 $f"
+                bin_removed=$((bin_removed + 1))
+            } || echo -e "  ${YELLOW}⚠ 无权限删除 $f，请手动 rm -f $f${NC}"
         fi
-    elif [[ -x "/usr/local/bin/yuanji-bench" ]]; then
-        echo -e "  # 后台性能全量压测:"
-        echo -e "  yuanji-bench-bg start perf bench-all --url \"http://127.0.0.1:18000/v1/chat/completions\" --api-key \"EMPTY\" --model \"你的模型名\""
-        if [[ "$with_eval" -eq 1 ]]; then
-            echo -e "  # 后台质量评测:"
-            echo -e "  API_URL=\"http://127.0.0.1:18000/v1/chat/completions\" API_KEY=\"EMPTY\" MODEL_NAME=\"你的模型名\" yuanji-bench-bg start eval bench arxivmath"
+    done
+    [[ "$bin_removed" -eq 0 ]] && echo "  - 未检测到已安装的全局命令"
+
+    # 3. 删除隔离虚拟环境与临时缓存
+    echo -e "\n${BLUE}[3/4] 删除独立虚拟环境与内部缓存...${NC}"
+    local d
+    for d in "$REPO_ROOT/.venv" "$REPO_ROOT/.venv-perf" "$REPO_ROOT/.venv-eval" \
+             "$KIT_DIR/perf/.cache" "$KIT_DIR/perf/results/.bg_jobs"; do
+        if [[ -e "$d" ]]; then
+            rm -rf "$d"
+            echo "  ✓ 已删除 $d"
+        fi
+    done
+
+    # 4. 可选彻底清理数据集、报告与 .env
+    echo -e "\n${BLUE}[4/4] 清理数据与产物...${NC}"
+    if [[ "$purge" -eq 1 ]]; then
+        for d in "$KIT_DIR/perf/results" "$KIT_DIR/eval/results" \
+                 "$KIT_DIR/eval/datasets/repos" "$KIT_DIR/configs/.env"; do
+            if [[ -e "$d" ]]; then
+                rm -rf "$d"
+                echo "  ✓ 已清理 $d"
+            fi
+        done
+        # 将性能数据集恢复为轻量的 Git LFS 指针（释放 ~700MB 磁盘）；非 git 目录则直接删除
+        if [[ -d "$REPO_ROOT/.git" && -d "$KIT_DIR/perf/datasets_clean" ]]; then
+            GIT_LFS_SKIP_SMUDGE=1 git -C "$REPO_ROOT" checkout -- thvv/perf/datasets_clean/ 2>/dev/null && \
+                echo "  ✓ 已释放性能压测数据集空间（恢复为 Git LFS 指针）" || \
+                rm -f "$KIT_DIR/perf/datasets_clean"/perf_zh_*.jsonl
+        elif [[ -d "$KIT_DIR/perf/datasets_clean" ]]; then
+            rm -f "$KIT_DIR/perf/datasets_clean"/perf_zh_*.jsonl
+            echo "  ✓ 已删除性能压测数据集文件"
         fi
     else
-        echo -e "  python3 thvv/cli.py perf bench-all --url \"https://你的服务地址/v1/chat/completions\" --api-key \"你的密钥\" --model \"你的模型名\""
+        echo "  - 已保留压测/评测报告（thvv/perf/results、thvv/eval/results）及数据集缓存"
+        echo "    如需一并清除，请运行: bash thvv/quickstart.sh uninstall --purge"
     fi
+
+    if [[ "$remove_repo" -eq 1 ]]; then
+        echo -e "\n${YELLOW}→ 正在删除仓库目录: ${REPO_ROOT}${NC}"
+        cd /tmp
+        rm -rf "$REPO_ROOT"
+        echo -e "${GREEN}✅ 已彻底卸载并删除整个仓库目录！${NC}"
+        return 0
+    fi
+
+    echo ""
+    echo -e "${GREEN}✅ 卸载完成！所有后台压测/评测服务、全局命令与虚拟环境已清理。${NC}"
+    echo -e "  如需重新部署：bash ${REPO_ROOT}/thvv/quickstart.sh setup --all"
+    echo -e "  如需删除代码目录：rm -rf ${REPO_ROOT}"
+}
+
+# ---- 后台任务管理 ----
+cmd_bg() {
+    exec bash "$KIT_DIR/bg.sh" "$@"
 }
 
 # ---- 采集环境信息 ----
@@ -423,7 +628,14 @@ cmd_check() {
         eval_es=$("$eval_py" -c "import importlib.metadata as m; print(m.version('evalscope'))" 2>/dev/null || echo "未安装")
         echo -e "${GREEN}$("$eval_py" --version) (${eval_py}, evalscope=${eval_es})${NC}"
     else
-        echo -e "${YELLOW}未初始化（运行 setup --all 或 setup --with-eval 自动创建独立 .venv-eval）${NC}"
+        echo -e "${YELLOW}未初始化（运行 setup --all 自动创建独立 .venv-eval）${NC}"
+    fi
+
+    echo -n "  全局命令: "
+    if command -v yuanji-bench &>/dev/null && command -v yuanji-bench-bg &>/dev/null; then
+        echo -e "${GREEN}OK ($(command -v yuanji-bench), $(command -v yuanji-bench-bg))${NC}"
+    else
+        echo -e "${YELLOW}未注册（运行 setup 自动注册）${NC}"
     fi
 
     echo -n "  包管理器: "
@@ -468,9 +680,10 @@ cmd_install() {
     echo -e "${BLUE}=== 安装依赖（perf + 独立 eval）===${NC}"
 
     local perf_py eval_py
-    perf_py=$(resolve_perf_python)
-    echo -e "${BLUE}[1/2] 性能压测依赖...${NC}"
+    echo -e "${BLUE}[1/2] 性能压测依赖（独立隔离 .venv）...${NC}"
+    perf_py=$(ensure_perf_venv)
     ensure_requirements_for_python "$perf_py" "$KIT_DIR/perf/requirements.txt" "性能压测"
+    install_global_shims
 
     echo -e "${BLUE}[2/2] 质量评测依赖（独立隔离 .venv-eval）...${NC}"
     eval_py=$(ensure_eval_venv)
@@ -495,7 +708,7 @@ cmd_perf() {
             ;;
     esac
     local perf_py
-    perf_py=$(resolve_perf_python)
+    perf_py=$(ensure_perf_venv)
     export PATH="$(dirname "$perf_py"):$PATH"
     ensure_requirements_for_python "$perf_py" "$KIT_DIR/perf/requirements.txt" "性能压测"
     cd perf
@@ -525,7 +738,9 @@ main() {
     local sub="${1:-}"
     if [[ -z "$sub" ]]; then
         echo "THVV / Yuanji SLA Benchmark — 用法:"
-        echo "  bash quickstart.sh setup [--all]                一键初始化（--all 含 perf+eval 全量环境与数据集）"
+        echo "  bash quickstart.sh setup [--all]                一键初始化（--all 含 perf+eval 全量环境、全局命令与数据集）"
+        echo "  bash quickstart.sh uninstall [--purge]          一键停止后台任务并卸载全部服务与虚拟环境"
+        echo "  bash quickstart.sh bg start|status|logs|stop    后台压测/评测任务管理"
         echo "  bash quickstart.sh env-info [--json]            采集机器/网络/依赖/数据集环境信息"
         echo "  bash quickstart.sh check                        环境与配置检查（perf + eval）"
         echo "  bash quickstart.sh install                      安装 perf + 独立 eval 全部依赖"
@@ -538,19 +753,23 @@ main() {
     fi
     shift || true
     case "$sub" in
-        setup)    cmd_setup "$@" ;;
-        env-info) cmd_env_info "$@" ;;
-        check)    cmd_check "$@" ;;
-        install)  cmd_install "$@" ;;
-        perf)     cmd_perf "$@" ;;
-        eval)     cmd_eval "$@" ;;
+        setup)     cmd_setup "$@" ;;
+        uninstall) cmd_uninstall "$@" ;;
+        bg)        cmd_bg "$@" ;;
+        env-info)  cmd_env_info "$@" ;;
+        check)     cmd_check "$@" ;;
+        install)   cmd_install "$@" ;;
+        perf)      cmd_perf "$@" ;;
+        eval)      cmd_eval "$@" ;;
         -h|--help|help)
-            echo "THVV / Yuanji SLA Benchmark — 一键启动脚本"
+            echo "THVV / Yuanji SLA Benchmark — 一键启动与卸载脚本"
             echo ""
             echo "用法: bash quickstart.sh <command> [args...]"
             echo ""
             echo "命令:"
-            echo "  setup        一键初始化：--all 同时装好 perf + 独立 eval 环境、全部性能/质量数据集、分词器与环境信息"
+            echo "  setup        一键初始化：--all 同时装好隔离 perf + eval 环境、全局命令、全部性能/质量数据集与环境信息"
+            echo "  uninstall    一键停止全部后台压测/评测任务并卸载全局命令与虚拟环境（--purge 连同数据集与报告一并清除）"
+            echo "  bg           后台压测/评测任务管理（start / status / logs / stop / stop-all）"
             echo "  env-info     采集机器硬件、系统、网络区域、perf/eval 依赖及数据集状态（支持 --json / --out）"
             echo "  check        检查 perf 与 eval 环境、配置及数据集状态"
             echo "  install      安装 perf + 独立 eval 全部依赖"
@@ -560,7 +779,7 @@ main() {
             ;;
         *)
             echo "未知命令: $sub"
-            echo "可用命令: setup, env-info, check, install, perf, eval"
+            echo "可用命令: setup, uninstall, bg, env-info, check, install, perf, eval"
             echo "详细用法: bash quickstart.sh --help"
             exit 1
             ;;

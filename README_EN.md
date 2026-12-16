@@ -1,120 +1,112 @@
 # Yuanji SLA Benchmark (THVV)
 
-A **Docker-first** LLM inference **SLA performance benchmarking** and **quality evaluation** toolkit for self-hosted inference engines (vLLM / SGLang / TensorRT-LLM) and external API vendors (OpenAI & Anthropic protocols). Built for **one-command overseas deployment** and **automated AI Agent invocation**.
+An all-in-one **LLM inference SLA performance benchmarking** and **quality evaluation** toolkit for self-hosted inference engines (SGLang / vLLM / TensorRT-LLM) and external API vendors (OpenAI & Anthropic protocols).
 
-> **3-Step Workflow**: (1) One Docker command to deploy environment, download datasets, and collect machine info → (2) One Docker command for full-scale benchmarking → (3) Give the copy-paste Prompt or `SKILL.md` to your LLM / AI Agent so it benchmarks your deployment automatically.
+Built with a **direct CLI + isolated dual-venv** architecture (**no Docker required**—works natively on Vast.ai / RunPod / Kubernetes GPU containers as well as bare-metal/VM hosts without touching host or SGLang/vLLM Python packages).
+
+> **4-Step Lifecycle**:
+> 1. **One-Command Full Setup**: `bash thvv/quickstart.sh setup --all` (isolated `perf` + `eval` venvs, global commands, all perf & eval datasets, tokenizer, machine/GPU env snapshot)
+> 2. **One-Command Benchmark / Eval**: Foreground (`yuanji-bench`) or detached background (`yuanji-bench-bg start`, survives SSH disconnect)
+> 3. **LLM / AI Agent Integration**: Copy-paste prompt or standardized [`SKILL.md`](./SKILL.md)
+> 4. **One-Command Uninstall**: `yuanji-bench uninstall [--purge]` stops all background jobs and cleanly removes services & virtual environments
 
 [中文文档](./README.md) ｜ [Agent Skill (`SKILL.md`)](./SKILL.md) ｜ [Perf Guide](./thvv/perf/README.md) ｜ [Eval Guide](./thvv/eval/README.md)
 
 ---
 
-## 1. One Docker Command: Deploy Environment + Download Datasets + Collect Env Info
+## 1. One-Command Setup (Environment + All Datasets + Machine Info)
 
-Only **Docker** is required on the host—no Python setup, no `pip` conflicts, no `git-lfs` needed on the host machine.
-
-### Option A: Clone + Docker Compose (Recommended)
+Works out-of-the-box on overseas and domestic hosts (even without `git-lfs` installed):
 
 ```bash
 git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && \
 cd yuanji-sla-benchmark && \
-docker compose run --rm bench setup
+bash thvv/quickstart.sh setup --all
 ```
 
-### Option B: Zero-Clone Prebuilt Image (GHCR)
+> Need perf-only (without quality eval and the `1m` bucket)? Run `bash thvv/quickstart.sh setup`.
+
+What `setup --all` automates:
+1. Creates isolated `.venv` for `perf` (`evalscope[perf]`, `transformers`, `modelscope`, `tiktoken`, `openpyxl`) and registers global commands `yuanji-bench` and `yuanji-bench-bg`.
+2. Creates isolated `.venv-eval` for `eval` (pinned `evalscope==1.9.0`, `pycocoevalcap`, etc.)—zero version conflict with `perf` or host SGLang/vLLM.
+3. Downloads & SHA256-verifies all 9 perf datasets (`1k ~ 1m`, 698 MB) via `git-lfs` or built-in pure-Python HTTPS Git LFS client, plus pre-caches 8 core quality evaluation datasets (`arxivmath`, `aime25`, `gpqa_diamond`, `hle`, `tau2_bench`, `mmlu_pro`, `simple_qa`, `longbench_v2`) with automatic HuggingFace / ModelScope fallback.
+4. Pre-caches the default tokenizer (`zai-org/GLM-4.6`) with overseas auto-detection.
+5. Captures OS, CPU, RAM, disk, GPU (`nvidia-smi`), network region latencies, and dataset readiness into `thvv/perf/results/env_info.json`.
+
+---
+
+## 2. One-Command Full Benchmark & Quality Eval
+
+Run from any directory via `yuanji-bench` (foreground) or `yuanji-bench-bg` (detached background). Priority: `CLI flags > environment variables > thvv/configs/.env`.
+
+### Quick 10s Smoke Check
 
 ```bash
-docker run --rm --network host \
-  -v "$PWD/datasets:/app/thvv/perf/datasets_clean" \
-  -v "$PWD/results:/app/thvv/perf/results" \
-  -v "$PWD/cache:/cache" \
-  ghcr.io/zhaozhang0924/yuanji-sla-benchmark:latest setup
+yuanji-bench perf bench 1k 20 1 \
+  --url "http://127.0.0.1:18000/v1/chat/completions" \
+  --api-key "EMPTY" \
+  --model "your-model-name"
 ```
 
-What this single command does automatically:
-1. Builds/starts the self-contained `Python 3.11` container with `evalscope[perf]`, `transformers`, `modelscope`, `tiktoken`, `openpyxl`, and `git-lfs` pre-installed (`--network host` enabled so local `127.0.0.1` vLLM/SGLang endpoints work out of the box).
-2. Downloads & SHA256-verifies the `1k ~ 512k` prefix-cache benchmark datasets (~382 MB) into the mounted host directory (persisted across runs/rebuilds; uses public HTTPS Git LFS with no SSH key needed).
-3. Pre-caches tokenizers with automatic overseas detection (HuggingFace first overseas; ModelScope fallback in mainland China).
-4. Collects OS, CPU, RAM, disk, network region, dependency, and dataset info into `thvv/perf/results/env_info.json` on the host.
+### Full-Scale Performance Benchmark (`1k ~ 512k` × Concurrency Ladder)
 
-Useful options:
 ```bash
-docker compose run --rm bench setup --all                  # Full setup: perf (1k~1m) + isolated eval env (evalscope==1.9.0) + core eval datasets
-docker compose run --rm bench setup --with-eval            # Add isolated eval env + core eval datasets (keeps perf at 1k~512k)
-docker compose run --rm bench setup --buckets "1k 9k 32k"  # Download only specific perf buckets
-docker compose run --rm bench env-info --json              # Inspect/export machine, perf & eval info
+# Background (recommended for long runs; survives SSH disconnect)
+yuanji-bench-bg start perf bench-all \
+  --url "http://127.0.0.1:18000/v1/chat/completions" \
+  --api-key "EMPTY" \
+  --model "your-model-name"
+
+yuanji-bench-bg status     # List jobs, PIDs, states, and log paths
+yuanji-bench-bg logs       # Tail latest job log
+yuanji-bench-bg stop       # Stop latest job (stop-all stops every job)
+
+# Foreground
+yuanji-bench perf bench-all \
+  --url "https://your-endpoint/v1/chat/completions" \
+  --api-key "YOUR_API_KEY" \
+  --model "your-model-name"
+```
+
+### Quality Evaluation (18 Datasets, Isolated `evalscope==1.9.0`)
+
+```bash
+yuanji-bench eval list
+yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
+  --url "http://127.0.0.1:18000/v1/chat/completions" \
+  --api-key "EMPTY" \
+  --model "your-model-name" \
+  --limit 30 --repeats 1 --eval_batch_size 10
 ```
 
 ---
 
-## 2. One Docker Command: Full-Scale Benchmark
+## 3. Let Your LLM / AI Agent Run Benchmarks Automatically
 
-No need to edit `.env` files—pass endpoint arguments directly on the CLI (`CLI flags > env vars > thvv/configs/.env`).
-
-### Quick 10s Smoke Check (Recommended First)
-
-```bash
-docker compose run --rm bench perf bench 1k 20 1 \
-  --url "https://your-endpoint/v1/chat/completions" \
-  --api-key "YOUR_API_KEY" \
-  --model "your-model-name"
-```
-
-> For local unauthenticated vLLM / SGLang endpoints, pass `--url "http://127.0.0.1:8000/v1/chat/completions" --api-key "EMPTY"`.
-
-### Full Benchmark Matrix (`1k ~ 512k` × Concurrency Ladder)
-
-```bash
-# Foreground (live logs)
-docker compose run --rm bench perf bench-all \
-  --url "https://your-endpoint/v1/chat/completions" \
-  --api-key "YOUR_API_KEY" \
-  --model "your-model-name"
-
-# Detached background (for multi-hour runs)
-docker compose run -d --name yuanji-bench bench perf bench-all \
-  --url "https://your-endpoint/v1/chat/completions" \
-  --api-key "YOUR_API_KEY" \
-  --model "your-model-name"
-docker logs -f yuanji-bench
-
-# Anthropic protocol
-docker compose run --rm bench perf bench-all \
-  --protocol anthropic \
-  --url "https://api.anthropic.com/v1/messages" \
-  --api-key "sk-ant-xxx" \
-  --model "claude-3-5-sonnet-20241022"
-```
-
-Common flags: `--buckets "1k 9k 16k 32k 64k 128k 200k"`, `--concurrency "1 8 32"`, `--cooldown 30`, `--sr-min 99`, `--admission-model <canonical_name>`, `--admission-ratio 0.6`, `--client "<label>"`, `--tokenizer <repo>`.
-
----
-
-## 3. Let Your LLM / AI Agent Run Benchmarks During Deployment
-
-Use either the copy-paste prompt below or [`SKILL.md`](./SKILL.md) with Claude Code, Cursor, Codex, Antigravity, or any deployment agent.
+Copy-paste the prompt below or load [`SKILL.md`](./SKILL.md) into Claude Code, Cursor, Codex, Antigravity, or any deployment agent:
 
 ```text
-Use the Dockerized benchmark toolkit https://github.com/zhaozhang0924/yuanji-sla-benchmark to run an SLA performance benchmark against my deployed LLM endpoint:
+Use https://github.com/zhaozhang0924/yuanji-sla-benchmark to run an SLA performance benchmark against my deployed LLM endpoint:
 
-1. Clone (if not present) and initialize via Docker:
+1. Clone (if not present) and run full isolated setup (perf + eval + datasets + env info):
    git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
-   docker compose run --rm bench setup
+   bash thvv/quickstart.sh setup --all
 
 2. Run a 1k smoke test first:
-   docker compose run --rm bench perf bench 1k 20 1 \
-     --url "<FULL_API_URL e.g. http://127.0.0.1:8000/v1/chat/completions>" \
+   yuanji-bench perf bench 1k 20 1 \
+     --url "<FULL_API_URL e.g. http://127.0.0.1:18000/v1/chat/completions>" \
      --api-key "<API_KEY or EMPTY>" \
      --model "<MODEL_NAME>"
    Verify overall.success_rate == 1.0 in thvv/perf/results/perf-1k-*/perf_summary.json before proceeding.
 
 3. Run the full benchmark matrix:
-   docker compose run --rm bench perf bench-all \
+   yuanji-bench perf bench-all \
      --url "<FULL_API_URL>" \
      --api-key "<API_KEY or EMPTY>" \
      --model "<MODEL_NAME>"
 
-4. Read thvv/perf/results/_group_*/perf_summary.json and thvv/perf/results/env_info.json on the host, then report:
-   - Overall SLA verdict (overall.sla_pass), total requests, success rate, and any violated buckets;
+4. Read thvv/perf/results/_group_*/perf_summary.json and thvv/perf/results/env_info.json, then report:
+   - Overall SLA pass/fail (overall.sla_pass), total requests, success rate, and any violated buckets;
    - Summary table by bucket × concurrency (Success Rate, TTFT Avg/P90, Output Rate t/s, Output TPS, Cache Hit Rate);
    - Bottleneck diagnosis and actionable deployment tuning recommendations;
    - Paths to the generated HTML, Excel, and JSON reports.
@@ -122,17 +114,24 @@ Use the Dockerized benchmark toolkit https://github.com/zhaozhang0924/yuanji-sla
 
 ---
 
-## 4. Outputs (Persisted Directly on Host)
+## 4. One-Command Uninstall
 
-All reports are written to `thvv/perf/results/_group_<ts>/` (or `perf-<bucket>-<ts>/`) on the host:
-- **`perf_summary.json`** — Machine-readable JSON summary for AI agents & CI pipelines.
-- **`性能测试报告.html`** — Offline single-file HTML dashboard with 37-column metrics matrix & per-request failure details.
-- **`性能测试报告[-<client>].xlsx`** — Delivery Excel workbook with SLA highlight rules.
-- **`thvv/perf/results/env_info.json`** — Machine, network region, dependency, and dataset readiness snapshot.
+```bash
+# Stop all background benchmark/eval processes, remove global commands and isolated venvs (preserves reports)
+yuanji-bench uninstall
+
+# Full purge: also removes downloaded perf/eval dataset caches, reports, logs, and configs/.env
+yuanji-bench uninstall --purge
+
+# Full purge + delete the entire repository directory
+yuanji-bench uninstall --remove-repo
+```
 
 ---
 
-## 5. Optional Quality Evaluation (`eval`) & Bare-Metal Fallback
+## 5. Outputs & Artifacts
 
-- **Quality Evaluation (18 datasets)**: Build with `INSTALL_EVAL=1 docker compose build`, then run `docker compose run --rm bench eval list` / `eval bench arxivmath`. See [`thvv/eval/README.md`](./thvv/eval/README.md).
-- **Bare-metal (without Docker)**: Still fully supported via `bash thvv/quickstart.sh setup` and `python3 thvv/cli.py perf bench-all ...`.
+- **`perf_summary.json`** — Machine-readable JSON summary for AI agents & CI pipelines.
+- **`性能测试报告.html`** — Offline single-file HTML dashboard (37-column metrics + per-request failure details).
+- **`性能测试报告[-<client>].xlsx`** — Delivery Excel workbook with SLA highlight rules.
+- **`thvv/perf/results/env_info.json`** — Hardware, GPU, network region, perf/eval env, and dataset readiness snapshot.

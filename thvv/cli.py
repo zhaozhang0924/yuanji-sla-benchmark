@@ -157,24 +157,33 @@ def _help() -> int:
 
 用法: python3 thvv/cli.py <command> [args...]
 
-核心流程（新机器两步开跑）:
-  1. setup     一键初始化（默认 perf；--all 同时安装 perf + 独立 eval 全部环境与数据集）
-               python3 thvv/cli.py setup --all              # 全量：perf(1k~1m) + 独立 eval 环境与质量数据集
-               python3 thvv/cli.py setup                    # 仅 perf（1k~512k + 分词器 + 环境信息）
-               python3 thvv/cli.py setup --buckets "1k 9k"  # 仅拉取指定性能档位
+核心流程（拿机直接命令行开跑，无需 Docker）:
+  1. setup     一键初始化（自动建独立隔离 venv + 注册全局命令 + 下数据集 + 采环境信息）
+               yuanji-bench setup --all              # 全量：perf(1k~1m) + 独立 eval 环境与质量数据集
+               yuanji-bench setup                    # 仅 perf（1k~512k + 分词器 + 环境信息）
+               yuanji-bench setup --buckets "1k 9k"  # 仅拉取指定性能档位
 
-  2. perf      一键性能压测（支持 CLI 参数直接覆盖，无需手动改 .env）
-               python3 thvv/cli.py perf bench-all \\
+  2. perf      一键性能压测（前台直接跑，或用 yuanji-bench-bg start 后台持久化跑）
+               yuanji-bench perf bench-all \\
                  --url https://api.xxx.com/v1/chat/completions \\
                  --api-key sk-xxx --model deepseek-v4.1-flash
-               python3 thvv/cli.py perf bench 1k 20 1 --url ... --api-key ... --model ...
-               python3 thvv/cli.py perf report --run-dir thvv/perf/results/_group_<ts>
+               yuanji-bench-bg start perf bench-all --url ... --api-key ... --model ...
+               yuanji-bench perf bench 1k 20 1 --url ... --api-key ... --model ...
+               yuanji-bench perf report --run-dir thvv/perf/results/_group_<ts>
+
+  3. eval      一键质量评测（18 个数据集，自动切入独立 evalscope==1.9.0 环境）
+               yuanji-bench eval list
+               yuanji-bench eval bench arxivmath --url ... --api-key ... --model ...
+
+  4. uninstall 一键停止所有后台压测/评测任务并卸载全部服务与虚拟环境
+               yuanji-bench uninstall                # 停止服务 + 卸载环境与命令（保留报告）
+               yuanji-bench uninstall --purge        # 彻底清空：连同数据集与全部报告一并清除
 
 常用辅助命令:
+  bg           后台任务管理（start / status / logs / stop / stop-all）
   env-info     采集并打印机器/网络/依赖/数据集信息（支持 --json / --out）
-  check        检查依赖、配置与数据集就绪状态
-  install      安装 perf + eval 全部 Python 依赖
-  eval         效果评测（如 python3 thvv/cli.py eval list / eval bench arxivmath）
+  check        检查 perf 与 eval 依赖、配置及数据集就绪状态
+  install      安装 perf + 独立 eval 全部 Python 依赖
 
 perf 支持的 CLI 覆盖参数（优先级: CLI 参数 > 环境变量 > thvv/configs/.env）:
   --url / --api-key / --model / --protocol (openai|anthropic) / --tokenizer
@@ -196,12 +205,12 @@ def main(argv: List[str] | None = None) -> int:
 
     if cmd in ("perf", "eval"):
         return _run_subcommand(cmd, rest)
-    if cmd in ("setup", "env-info", "check", "install"):
+    if cmd in ("setup", "uninstall", "bg", "env-info", "check", "install"):
         return _run_quickstart(cmd, rest)
 
     print(f"未知命令: {cmd}", file=sys.stderr)
-    print("可用命令: setup, env-info, perf, eval, check, install", file=sys.stderr)
-    print("详细用法: python3 thvv/cli.py --help", file=sys.stderr)
+    print("可用命令: setup, uninstall, bg, env-info, check, install, perf, eval", file=sys.stderr)
+    print("详细用法: yuanji-bench --help", file=sys.stderr)
     return 1
 
 
