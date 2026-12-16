@@ -29,7 +29,7 @@ bash thvv/quickstart.sh setup --all
 What `setup --all` automates:
 1. Creates isolated `.venv` for `perf` (`evalscope[perf]`, `transformers`, `modelscope`, `tiktoken`, `openpyxl`) and registers global commands `yuanji-bench` and `yuanji-bench-bg`.
 2. Creates isolated `.venv-eval` for `eval` (pinned `evalscope==1.9.0`, `pycocoevalcap`, etc.)—zero version conflict with `perf` or host SGLang/vLLM.
-3. Downloads & SHA256-verifies all 9 perf datasets (`1k ~ 1m`, 698 MB) via `git-lfs` or built-in pure-Python HTTPS Git LFS client, plus pre-caches 12 core quality evaluation datasets (`arxivmath`, `aime25`, `gpqa_diamond`, `hle`, `tau2_bench`, `mmlu_pro`, `simple_qa`, `longbench_v2`, `swe_bench_verified_mini_agentic`, `swe_bench_pro`, `math_vision`, `hallusion_bench`, ~1 GB total) with automatic HuggingFace / ModelScope fallback (oversized 42 GB `live_code_bench` and video benchmarks are fetched on demand).
+3. Downloads & SHA256-verifies all 9 perf datasets (`1k ~ 1m`, 698 MB) via `git-lfs` or built-in pure-Python HTTPS Git LFS client, plus pre-caches the 6 default quality evaluation datasets (`ArXiv-Math`, `AIME-2025`, `MMLU-Pro`, `GPQA-Diamond`, `Humanity's-Last-Exam / HLE`, `LongBench-v2`, ~712 MB total) with automatic HuggingFace / ModelScope fallback (additional datasets can be pre-fetched on demand via `--eval-datasets`).
 4. Pre-caches the default tokenizer (`zai-org/GLM-4.6`) with overseas auto-detection.
 5. Captures OS, CPU, RAM, disk, GPU (`nvidia-smi`), network region latencies, and dataset readiness into `thvv/perf/results/env_info.json`.
 

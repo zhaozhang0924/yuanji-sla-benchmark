@@ -31,13 +31,13 @@ bash thvv/quickstart.sh setup --all
 2. **建立独立质量评测环境（`.venv-eval`）**：自动创建独立虚拟环境安装 `thvv/eval/requirements.txt`（固定 `evalscope==1.9.0`），与性能压测版本完全隔离、零冲突。
 3. **下载并校验全部数据集**：
    - **性能压测全 9 档（`1k ~ 1m`，共 698 MB）**：有 `git-lfs` 优先走 `git lfs pull`，无 `git-lfs` 时内置纯 Python HTTPS Git LFS 客户端自动拉取并校验 SHA256（海外机器免 SSH Key 直连）。
-   - **质量评测核心 12 个数据集（文本 + 代码 + 图像，共 ~1 GB）**：自动预缓存 `arxivmath`、`aime25`、`gpqa_diamond`、`hle`、`tau2_bench`、`mmlu_pro`、`simple_qa`、`longbench_v2`、`swe_bench_verified_mini_agentic`、`swe_bench_pro`、`math_vision`、`hallusion_bench` 到 `thvv/eval/datasets/repos/`（海外优先 HuggingFace，受限/404 自动回退 ModelScope；评测时自动走本地缓存；超大的 `live_code_bench`（>42 GB）与视频集按需拉取）。
+   - **质量评测默认 6 个核心数据集（共 ~712 MB）**：自动预缓存 **ArXiv-Math** (`arxivmath`)、**AIME-2025** (`aime25`)、**MMLU-Pro** (`mmlu_pro`)、**GPQA-Diamond** (`gpqa_diamond`)、**Humanity's-Last-Exam** (`hle`)、**LongBench-v2** (`longbench_v2`) 到 `thvv/eval/datasets/repos/`（海外优先 HuggingFace，受限/404 自动回退 ModelScope；评测时自动走本地缓存；其余数据集可通过 `--eval-datasets <name>` 按需预下载）。
 4. **预下载 Tokenizer**：自动探测海外 HuggingFace / 国内 ModelScope，预缓存默认分词器 `zai-org/GLM-4.6`（可用 `REGION=overseas|cn` 或 `TOKENIZER_SOURCE=hf|modelscope` 指定）。
 5. **采集并保存环境快照**：采集 OS、CPU、内存、磁盘、GPU（`nvidia-smi`）、网络区域延迟、perf/eval 版本及数据集就绪状态，落盘到 `thvv/perf/results/env_info.json`。
 
 常用安装/检查命令：
 ```bash
-yuanji-bench check                         # 检查 perf/eval 双环境、全局命令、性能 9 档与质量 8 集缓存状态
+yuanji-bench check                         # 检查 perf/eval 双环境、全局命令、性能 9 档与默认质量 6 集缓存状态
 yuanji-bench env-info                      # 打印机器硬件/GPU/网络区域/数据集信息（加 --json 导出 JSON）
 yuanji-bench setup --buckets "1k 9k 32k"   # 仅补拉指定档位性能数据集
 yuanji-bench setup --with-eval             # 在已有 perf 基础上补充安装 eval 环境与质量数据集

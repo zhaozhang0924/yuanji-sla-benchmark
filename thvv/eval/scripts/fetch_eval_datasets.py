@@ -29,17 +29,21 @@ DEFAULT_DATASET_DIR = EVAL_DIR / "datasets"
 
 # 与 run_eval.py 的 repo_map 严格保持一致
 # 字段: key -> (local_repo_dir, hf_repo_id, ms_repo_id, description)
-# 说明：live_code_bench 全量 parquet 仓库超过 42 GB（含 v1~v6 全部历史版本），
-# 不列入默认 pre-fetch，仅在显式指定 `--datasets live_code_bench` 时拉取（评测时 evalscope 会按版本按需下载）。
+# 默认下载的 6 个核心质量评测数据集（setup --all / --with-eval 默认拉取）：
+#   ArXiv-Math / AIME-2025 / MMLU-Pro / GPQA-Diamond / Humanity's-Last-Exam (HLE) / LongBench-v2
 EVAL_DATASET_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     "arxivmath": ("evalscope--arxivmath", "evalscope/arxivmath", "evalscope/arxivmath", "ArXiv-Math 数学评测"),
-    "aime25": ("evalscope--aime25", "evalscope/aime25", "evalscope/aime25", "AIME25 数学竞赛"),
-    "gpqa_diamond": ("AI-ModelScope--gpqa_diamond", None, "AI-ModelScope/gpqa_diamond", "GPQA-Diamond 研究生问答"),
-    "hle": ("cais--hle", "cais/hle", "cais/hle", "HLE 综合评测"),
-    "tau2_bench": ("evalscope--tau2-bench-data", "evalscope/tau2-bench-data", "evalscope/tau2-bench-data", "tau2-bench Agent 对话"),
+    "aime25": ("evalscope--aime25", "evalscope/aime25", "evalscope/aime25", "AIME-2025 数学竞赛"),
     "mmlu_pro": ("TIGER-Lab--MMLU-Pro", "TIGER-Lab/MMLU-Pro", "TIGER-Lab/MMLU-Pro", "MMLU-Pro 多学科多选"),
+    "gpqa_diamond": ("AI-ModelScope--gpqa_diamond", None, "AI-ModelScope/gpqa_diamond", "GPQA-Diamond 研究生问答"),
+    "hle": ("cais--hle", "cais/hle", "cais/hle", "Humanity's-Last-Exam (HLE) 综合评测"),
+    "longbench_v2": ("ZhipuAI--LongBench-v2", "THUDM/LongBench-v2", "ZhipuAI/LongBench-v2", "LongBench-v2 长上下文"),
+}
+
+# 其余可选质量评测数据集（通过 --datasets <name> 显式指定时下载）
+OPTIONAL_EVAL_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
+    "tau2_bench": ("evalscope--tau2-bench-data", "evalscope/tau2-bench-data", "evalscope/tau2-bench-data", "tau2-bench Agent 对话"),
     "simple_qa": ("evalscope--SimpleQA", "evalscope/SimpleQA", "evalscope/SimpleQA", "SimpleQA 事实准确性"),
-    "longbench_v2": ("ZhipuAI--LongBench-v2", "THUDM/LongBench-v2", "ZhipuAI/LongBench-v2", "LongBench v2 长上下文"),
     "swe_bench_verified_mini_agentic": (
         "evalscope--swe-bench-verified-mini",
         None,
@@ -49,9 +53,6 @@ EVAL_DATASET_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     "swe_bench_pro": ("ScaleAI--SWE-bench_Pro", "ScaleAI/SWE-bench_Pro", "ScaleAI/SWE-bench_Pro", "SWE-Bench Pro"),
     "math_vision": ("evalscope--MathVision", "MathLLMs/MathVision", "evalscope/MathVision", "MathVision 数学视觉推理"),
     "hallusion_bench": ("lmms-lab--HallusionBench", "lmms-lab/HallusionBench", "lmms-lab/HallusionBench", "HallusionBench 图像幻觉检测"),
-}
-
-OPTIONAL_LARGE_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     "live_code_bench": (
         "evalscope--livecodebench_code_generation_lite_parquet",
         "evalscope/livecodebench_code_generation_lite_parquet",
@@ -62,7 +63,7 @@ OPTIONAL_LARGE_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] =
 
 ALL_KNOWN_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     **EVAL_DATASET_REPOS,
-    **OPTIONAL_LARGE_REPOS,
+    **OPTIONAL_EVAL_REPOS,
 }
 
 DEFAULT_DATASETS = list(EVAL_DATASET_REPOS.keys())
@@ -169,7 +170,7 @@ def main() -> int:
         "--datasets",
         nargs="*",
         default=None,
-        help=f"要预下载的数据集（默认全部 13 个核心文本/代码/图像集: {' '.join(DEFAULT_DATASETS)}）",
+        help=f"要预下载的数据集（默认 6 个核心集: {' '.join(DEFAULT_DATASETS)}）",
     )
     ap.add_argument("--check-only", action="store_true", help="仅检查本地缓存状态，不下载")
     ap.add_argument("--force", action="store_true", help="强制重新下载")

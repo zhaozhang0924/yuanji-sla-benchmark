@@ -32,16 +32,10 @@ BUCKETS = ["1k", "9k", "16k", "32k", "64k", "128k", "200k", "512k", "1m"]
 EVAL_REPO_MAP = {
     "arxivmath": "evalscope--arxivmath",
     "aime25": "evalscope--aime25",
+    "mmlu_pro": "TIGER-Lab--MMLU-Pro",
     "gpqa_diamond": "AI-ModelScope--gpqa_diamond",
     "hle": "cais--hle",
-    "tau2_bench": "evalscope--tau2-bench-data",
-    "mmlu_pro": "TIGER-Lab--MMLU-Pro",
-    "simple_qa": "evalscope--SimpleQA",
     "longbench_v2": "ZhipuAI--LongBench-v2",
-    "swe_bench_verified_mini_agentic": "evalscope--swe-bench-verified-mini",
-    "swe_bench_pro": "ScaleAI--SWE-bench_Pro",
-    "math_vision": "evalscope--MathVision",
-    "hallusion_bench": "lmms-lab--HallusionBench",
 }
 
 
