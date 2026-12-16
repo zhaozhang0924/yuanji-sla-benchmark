@@ -1,0 +1,14 @@
+.git
+.gitignore
+.cache
+thvv/perf/results
+thvv/perf/.cache
+thvv/perf/datasets_hot
+thvv/eval/results
+thvv/eval/datasets
+thvv/configs/.env
+thvv/configs/.env.*
+**/__pycache__
+**/*.pyc
+*.log
+.DS_Store

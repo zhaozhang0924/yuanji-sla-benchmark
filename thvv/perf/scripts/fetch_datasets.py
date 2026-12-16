@@ -247,6 +247,14 @@ def download_file(
         raise
 
 
+def pointer_from_backup_dir(path: Path) -> Optional[Tuple[str, int]]:
+    """Docker 镜像内置指针兜底：当宿主机挂载空目录覆盖 datasets_clean 时仍可读取原始 LFS 指针。"""
+    backup = PERF_DIR / "datasets_pointers" / path.name
+    if backup.is_file():
+        return parse_lfs_pointer(backup)
+    return None
+
+
 def pointer_from_git(path: Path) -> Optional[Tuple[str, int]]:
     """当本地文件缺失或被清空时，尝试从 git HEAD 读取原始 LFS 指针。"""
     try:
@@ -325,7 +333,7 @@ def main() -> int:
             print(f"  ✓ perf_zh_{b}.jsonl 已就绪 ({sz_mb:.1f} MB)")
             ready_cnt += 1
             continue
-        ptr = parse_lfs_pointer(p) or pointer_from_git(p)
+        ptr = parse_lfs_pointer(p) or pointer_from_backup_dir(p) or pointer_from_git(p)
         status = "Git LFS 指针（未下载）" if ptr else "缺失"
         if args.check_only:
             size_hint = f"，预期 {ptr[1] / 1024 / 1024:.1f} MB" if ptr else ""

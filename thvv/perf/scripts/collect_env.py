@@ -209,6 +209,7 @@ def collect(skip_network: bool = False) -> Dict[str, Any]:
     info: Dict[str, Any] = {
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "hostname": socket.gethostname(),
+        "in_docker": Path("/.dockerenv").exists(),
         "system": {
             "os": _os_pretty_name(),
             "kernel": platform.release(),
@@ -246,7 +247,7 @@ def print_summary(info: Dict[str, Any]) -> None:
 
     print("=== 机器与压测环境信息 ===")
     print(f"  时间(UTC): {info['timestamp_utc']}")
-    print(f"  主机名   : {info['hostname']}")
+    print(f"  主机名   : {info['hostname']} ({'Docker 容器内' if info.get('in_docker') else '宿主机'})")
     print(f"  操作系统 : {sys_i['os']} ({sys_i['arch']}, kernel {sys_i['kernel']})")
     print(f"  CPU      : {sys_i['cpu_model']} ({sys_i['cpu_cores']} cores)")
     if mem.get("total_gb") is not None:
