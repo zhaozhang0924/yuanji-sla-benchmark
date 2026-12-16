@@ -3,9 +3,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      network: host
       args:
         INSTALL_EVAL: ${INSTALL_EVAL:-0}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
     image: ${BENCH_IMAGE:-yuanji-sla-benchmark:latest}
     network_mode: host
     environment:
