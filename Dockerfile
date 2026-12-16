@@ -2,13 +2,15 @@
 # Yuanji SLA Benchmark (THVV) — Performance & Eval Container
 # ============================================================
 # Build:
-#   docker build -t yuanji-sla-benchmark .
-#   docker build --build-arg INSTALL_EVAL=1 -t yuanji-sla-benchmark:full .
+#   docker compose build
+#   PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple docker compose build
+#   INSTALL_EVAL=1 docker compose build
 # ============================================================
 FROM python:3.11-slim
 
 ARG INSTALL_EVAL=0
 ARG PIP_INDEX_URL=""
+ARG APT_MIRROR=""
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -18,18 +20,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MODELSCOPE_CACHE=/cache/modelscope \
     TOKENIZERS_PARALLELISM=false
 
-# System utilities needed by perf scripts & dataset management
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        bash \
-        ca-certificates \
-        coreutils \
-        curl \
-        gawk \
-        git \
-        git-lfs \
-        procps \
-    && rm -rf /var/lib/apt/lists/* \
-    && git lfs install --skip-repo
+# python:3.11-slim already ships bash/awk/sed/sort/stdbuf/du/head/tr/find/tee/ln/ca-certificates,
+# and fetch_datasets.py downloads Git LFS datasets via pure-Python HTTPS (no git/git-lfs needed).
+# Only invoke apt-get when INSTALL_EVAL=1 (some eval datasets need git).
+RUN if [ "$INSTALL_EVAL" = "1" ]; then \
+      if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+      fi; \
+      apt-get update && apt-get install -y --no-install-recommends git curl \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 WORKDIR /app
 
