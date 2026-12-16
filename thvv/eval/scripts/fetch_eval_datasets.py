@@ -29,6 +29,8 @@ DEFAULT_DATASET_DIR = EVAL_DIR / "datasets"
 
 # 与 run_eval.py 的 repo_map 严格保持一致
 # 字段: key -> (local_repo_dir, hf_repo_id, ms_repo_id, description)
+# 说明：live_code_bench 全量 parquet 仓库超过 42 GB（含 v1~v6 全部历史版本），
+# 不列入默认 pre-fetch，仅在显式指定 `--datasets live_code_bench` 时拉取（评测时 evalscope 会按版本按需下载）。
 EVAL_DATASET_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     "arxivmath": ("evalscope--arxivmath", "evalscope/arxivmath", "evalscope/arxivmath", "ArXiv-Math 数学评测"),
     "aime25": ("evalscope--aime25", "evalscope/aime25", "evalscope/aime25", "AIME25 数学竞赛"),
@@ -38,21 +40,29 @@ EVAL_DATASET_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     "mmlu_pro": ("TIGER-Lab--MMLU-Pro", "TIGER-Lab/MMLU-Pro", "TIGER-Lab/MMLU-Pro", "MMLU-Pro 多学科多选"),
     "simple_qa": ("evalscope--SimpleQA", "evalscope/SimpleQA", "evalscope/SimpleQA", "SimpleQA 事实准确性"),
     "longbench_v2": ("ZhipuAI--LongBench-v2", "THUDM/LongBench-v2", "ZhipuAI/LongBench-v2", "LongBench v2 长上下文"),
-    "live_code_bench": (
-        "evalscope--livecodebench_code_generation_lite_parquet",
-        "evalscope/livecodebench_code_generation_lite_parquet",
-        "evalscope/livecodebench_code_generation_lite_parquet",
-        "LiveCodeBench 代码生成",
-    ),
     "swe_bench_verified_mini_agentic": (
         "evalscope--swe-bench-verified-mini",
-        "evalscope/swe-bench-verified-mini",
+        None,
         "evalscope/swe-bench-verified-mini",
         "SWE-Bench Verified Mini",
     ),
     "swe_bench_pro": ("ScaleAI--SWE-bench_Pro", "ScaleAI/SWE-bench_Pro", "ScaleAI/SWE-bench_Pro", "SWE-Bench Pro"),
-    "math_vision": ("evalscope--MathVision", "evalscope/MathVision", "evalscope/MathVision", "MathVision 数学视觉推理"),
+    "math_vision": ("evalscope--MathVision", "MathLLMs/MathVision", "evalscope/MathVision", "MathVision 数学视觉推理"),
     "hallusion_bench": ("lmms-lab--HallusionBench", "lmms-lab/HallusionBench", "lmms-lab/HallusionBench", "HallusionBench 图像幻觉检测"),
+}
+
+OPTIONAL_LARGE_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
+    "live_code_bench": (
+        "evalscope--livecodebench_code_generation_lite_parquet",
+        "evalscope/livecodebench_code_generation_lite_parquet",
+        "evalscope/livecodebench_code_generation_lite_parquet",
+        "LiveCodeBench 代码生成（>42 GB，按需显式指定）",
+    ),
+}
+
+ALL_KNOWN_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
+    **EVAL_DATASET_REPOS,
+    **OPTIONAL_LARGE_REPOS,
 }
 
 DEFAULT_DATASETS = list(EVAL_DATASET_REPOS.keys())
@@ -171,10 +181,10 @@ def main() -> int:
     if args.check_only:
         missing = 0
         for key in targets:
-            if key not in EVAL_DATASET_REPOS:
+            if key not in ALL_KNOWN_REPOS:
                 print(f"  ? {key}（未在预下载镜像表内，运行时由 evalscope 自动拉取）")
                 continue
-            dir_name, _, _, desc = EVAL_DATASET_REPOS[key]
+            dir_name, _, _, desc = ALL_KNOWN_REPOS[key]
             repo_path = repos_root / dir_name
             if _is_cached(repo_path):
                 print(f"  ✓ {key:<32} 已缓存 ({_fmt_size(repo_path)}) — {desc}")
@@ -189,10 +199,10 @@ def main() -> int:
     ok_cnt = 0
     warn_cnt = 0
     for key in targets:
-        if key not in EVAL_DATASET_REPOS:
+        if key not in ALL_KNOWN_REPOS:
             print(f"  [skip] {key} 不在本地镜像映射表内，跳过预下载", flush=True)
             continue
-        dir_name, hf_id, ms_id, desc = EVAL_DATASET_REPOS[key]
+        dir_name, hf_id, ms_id, desc = ALL_KNOWN_REPOS[key]
         repo_path = repos_root / dir_name
         if not args.force and _is_cached(repo_path):
             print(f"  ✓ {key:<32} 已缓存 ({_fmt_size(repo_path)})", flush=True)
