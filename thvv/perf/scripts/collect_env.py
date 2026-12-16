@@ -38,6 +38,11 @@ EVAL_REPO_MAP = {
     "mmlu_pro": "TIGER-Lab--MMLU-Pro",
     "simple_qa": "evalscope--SimpleQA",
     "longbench_v2": "ZhipuAI--LongBench-v2",
+    "live_code_bench": "evalscope--livecodebench_code_generation_lite_parquet",
+    "swe_bench_verified_mini_agentic": "evalscope--swe-bench-verified-mini",
+    "swe_bench_pro": "ScaleAI--SWE-bench_Pro",
+    "math_vision": "evalscope--MathVision",
+    "hallusion_bench": "lmms-lab--HallusionBench",
 }
 
 

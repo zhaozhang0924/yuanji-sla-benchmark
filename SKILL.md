@@ -26,7 +26,7 @@ bash thvv/quickstart.sh setup --all
 What `setup --all` does:
 - Creates isolated `.venv` for `perf` (`evalscope[perf]`) and isolated `.venv-eval` for `eval` (pinned `evalscope==1.9.0`).
 - Installs global commands `yuanji-bench` and `yuanji-bench-bg`.
-- Downloads & verifies all 9 perf datasets (`1k ~ 1m`) and pre-caches 8 core quality eval datasets (`arxivmath`, `aime25`, `gpqa_diamond`, `hle`, `tau2_bench`, `mmlu_pro`, `simple_qa`, `longbench_v2`).
+- Downloads & verifies all 9 perf datasets (`1k ~ 1m`) and pre-caches 13 core quality eval datasets (`arxivmath`, `aime25`, `gpqa_diamond`, `hle`, `tau2_bench`, `mmlu_pro`, `simple_qa`, `longbench_v2`, `live_code_bench`, `swe_bench_verified_mini_agentic`, `swe_bench_pro`, `math_vision`, `hallusion_bench`).
 - Pre-caches tokenizer (`zai-org/GLM-4.6`) with overseas HuggingFace / China ModelScope auto-detection.
 - Writes machine, GPU, network, and dataset snapshot to `thvv/perf/results/env_info.json`.
 

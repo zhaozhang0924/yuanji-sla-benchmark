@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""预下载并缓存质量评测（eval）核心数据集到 thvv/eval/datasets/repos/。
+"""预下载并缓存模型质量评测（eval）数据集到 thvv/eval/datasets/repos/。
 
 说明：
 - 下载完成后在对应目录写入 `.mirror_complete` 标记，thvv/eval/scripts/run_eval.py 会自动
@@ -38,6 +38,21 @@ EVAL_DATASET_REPOS: Dict[str, Tuple[str, Optional[str], Optional[str], str]] = {
     "mmlu_pro": ("TIGER-Lab--MMLU-Pro", "TIGER-Lab/MMLU-Pro", "TIGER-Lab/MMLU-Pro", "MMLU-Pro 多学科多选"),
     "simple_qa": ("evalscope--SimpleQA", "evalscope/SimpleQA", "evalscope/SimpleQA", "SimpleQA 事实准确性"),
     "longbench_v2": ("ZhipuAI--LongBench-v2", "THUDM/LongBench-v2", "ZhipuAI/LongBench-v2", "LongBench v2 长上下文"),
+    "live_code_bench": (
+        "evalscope--livecodebench_code_generation_lite_parquet",
+        "evalscope/livecodebench_code_generation_lite_parquet",
+        "evalscope/livecodebench_code_generation_lite_parquet",
+        "LiveCodeBench 代码生成",
+    ),
+    "swe_bench_verified_mini_agentic": (
+        "evalscope--swe-bench-verified-mini",
+        "evalscope/swe-bench-verified-mini",
+        "evalscope/swe-bench-verified-mini",
+        "SWE-Bench Verified Mini",
+    ),
+    "swe_bench_pro": ("ScaleAI--SWE-bench_Pro", "ScaleAI/SWE-bench_Pro", "ScaleAI/SWE-bench_Pro", "SWE-Bench Pro"),
+    "math_vision": ("evalscope--MathVision", "evalscope/MathVision", "evalscope/MathVision", "MathVision 数学视觉推理"),
+    "hallusion_bench": ("lmms-lab--HallusionBench", "lmms-lab/HallusionBench", "lmms-lab/HallusionBench", "HallusionBench 图像幻觉检测"),
 }
 
 DEFAULT_DATASETS = list(EVAL_DATASET_REPOS.keys())
@@ -73,7 +88,7 @@ def _choose_hub_order() -> Tuple[str, str]:
     return ("hf", "modelscope") if _hf_reachable() else ("modelscope", "hf")
 
 
-def _dir_size_mb(path: Path) -> float:
+def _dir_size_bytes(path: Path) -> int:
     total = 0
     for p in path.rglob("*"):
         if p.is_file():
@@ -81,7 +96,16 @@ def _dir_size_mb(path: Path) -> float:
                 total += p.stat().st_size
             except OSError:
                 pass
-    return total / 1024 / 1024
+    return total
+
+
+def _fmt_size(path: Path) -> str:
+    b = _dir_size_bytes(path)
+    if b >= 1024 * 1024:
+        return f"{b / 1024 / 1024:.1f} MB"
+    if b >= 1024:
+        return f"{b / 1024:.1f} KB"
+    return f"{b} B"
 
 
 def _is_cached(repo_path: Path) -> bool:
@@ -125,7 +149,7 @@ def _parse_datasets(raw: Optional[List[str]]) -> List[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="预下载质量评测（eval）核心数据集缓存")
+    ap = argparse.ArgumentParser(description="预下载模型质量评测（eval）数据集缓存")
     ap.add_argument(
         "--dataset-dir",
         default=os.environ.get("EVAL_DATASET_DIR", str(DEFAULT_DATASET_DIR)),
@@ -135,7 +159,7 @@ def main() -> int:
         "--datasets",
         nargs="*",
         default=None,
-        help=f"要预下载的数据集（默认全部核心文本集: {' '.join(DEFAULT_DATASETS)}）",
+        help=f"要预下载的数据集（默认全部 13 个核心文本/代码/图像集: {' '.join(DEFAULT_DATASETS)}）",
     )
     ap.add_argument("--check-only", action="store_true", help="仅检查本地缓存状态，不下载")
     ap.add_argument("--force", action="store_true", help="强制重新下载")
@@ -153,9 +177,9 @@ def main() -> int:
             dir_name, _, _, desc = EVAL_DATASET_REPOS[key]
             repo_path = repos_root / dir_name
             if _is_cached(repo_path):
-                print(f"  ✓ {key:<15} 已缓存 ({_dir_size_mb(repo_path):.1f} MB) — {desc}")
+                print(f"  ✓ {key:<32} 已缓存 ({_fmt_size(repo_path)}) — {desc}")
             else:
-                print(f"  ✗ {key:<15} 未预下载（运行时会自动拉取）— {desc}")
+                print(f"  ✗ {key:<32} 未预下载（运行 setup --all 自动下载）— {desc}")
                 missing += 1
         return 0 if missing == 0 else 1
 
@@ -171,7 +195,7 @@ def main() -> int:
         dir_name, hf_id, ms_id, desc = EVAL_DATASET_REPOS[key]
         repo_path = repos_root / dir_name
         if not args.force and _is_cached(repo_path):
-            print(f"  ✓ {key:<15} 已缓存 ({_dir_size_mb(repo_path):.1f} MB)", flush=True)
+            print(f"  ✓ {key:<32} 已缓存 ({_fmt_size(repo_path)})", flush=True)
             ok_cnt += 1
             continue
 
@@ -183,7 +207,7 @@ def main() -> int:
             repo_id = hf_id if hub == "hf" else ms_id
             if not repo_id:
                 continue
-            print(f"  ↓ {key:<15} 正在从 {hub} ({repo_id}) 下载...", flush=True)
+            print(f"  ↓ {key:<32} 正在从 {hub} ({repo_id}) 下载...", flush=True)
             try:
                 if hub == "hf":
                     _download_hf(repo_id, repo_path)
@@ -207,11 +231,11 @@ def main() -> int:
             (repo_path / ".mirror_complete").write_text(
                 json.dumps(marker, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
-            print(f"  ✓ {key:<15} 下载完成 via {downloaded_via} ({_dir_size_mb(repo_path):.1f} MB)", flush=True)
+            print(f"  ✓ {key:<32} 下载完成 via {downloaded_via} ({_fmt_size(repo_path)})", flush=True)
             ok_cnt += 1
         else:
             print(
-                f"  ⚠ {key:<15} 预下载未完成（如为受限数据集可配置 HF_TOKEN 后重试，运行时 evalscope 也会按需拉取）",
+                f"  ⚠ {key:<32} 预下载未完成（如为受限数据集可配置 HF_TOKEN 后重试，运行时 evalscope 也会按需拉取）",
                 file=sys.stderr,
                 flush=True,
             )
@@ -219,8 +243,7 @@ def main() -> int:
                 print(f"      - {e}", file=sys.stderr)
             warn_cnt += 1
 
-    print(f"[eval-datasets] 完成：成功/已缓存 {ok_cnt} 个，跳过/需令牌 {warn_cnt} 个。", flush=True)
-    # 只要至少成功下载大部分（或没有致命错误），不阻断 setup 整体流程（如 HLE 在无 HF_TOKEN 时可能受限）
+    print(f"[eval-datasets] 完成：成功/已缓存 {ok_cnt}/{len(targets)} 个，跳过/需令牌 {warn_cnt} 个。", flush=True)
     return 0 if ok_cnt > 0 or warn_cnt == 0 else 1
 
 
