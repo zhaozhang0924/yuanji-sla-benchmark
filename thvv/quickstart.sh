@@ -240,8 +240,17 @@ cmd_setup() {
 
     echo ""
     echo -e "${GREEN}✅ 初始化完成！下一步可直接一条命令开始全量压测：${NC}"
-    echo -e "  API_URL=\"https://你的服务地址/v1/chat/completions\" API_KEY=\"你的密钥\" MODEL_NAME=\"你的模型名\" \\"
-    echo -e "    bash thvv/quickstart.sh perf bench-all"
+    if [[ -f "/.dockerenv" ]]; then
+        echo -e "  docker compose run --rm bench perf bench-all \\"
+        echo -e "    --url \"https://你的服务地址/v1/chat/completions\" \\"
+        echo -e "    --api-key \"你的密钥\" \\"
+        echo -e "    --model \"你的模型名\""
+    else
+        echo -e "  python3 thvv/cli.py perf bench-all \\"
+        echo -e "    --url \"https://你的服务地址/v1/chat/completions\" \\"
+        echo -e "    --api-key \"你的密钥\" \\"
+        echo -e "    --model \"你的模型名\""
+    fi
 }
 
 # ---- 采集环境信息 ----
