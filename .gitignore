@@ -1,6 +1,9 @@
-# Python 构建产物
+# Python 构建产物与虚拟环境
 __pycache__/
 *.pyc
+.venv/
+.venv-perf/
+.venv-eval/
 
 # 评测产物与缓存（体积大、可再生，不进版本库）
 thvv/eval/results/

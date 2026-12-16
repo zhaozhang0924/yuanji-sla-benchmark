@@ -33,9 +33,9 @@ docker run --rm --network host \
   ghcr.io/zhaozhang0924/yuanji-sla-benchmark:latest setup
 ```
 
-- Only need specific buckets? Add `--buckets "1k 9k 32k"`.
-- Need the 1M-token bucket too? Add `--all`.
-- If Docker is unavailable on the host, fall back to bare-metal `bash thvv/quickstart.sh setup`.
+- Only need specific perf buckets? Add `--buckets "1k 9k 32k"`.
+- Need **both performance benchmarking (1k–1m) and quality evaluation (isolated `evalscope==1.9.0` env + core eval datasets)** installed in one shot? Run `setup --all`.
+- If Docker is unavailable on the host (e.g. Vast.ai unprivileged container), fall back to bare-metal `yuanji-bench setup --all` or `bash thvv/quickstart.sh setup --all`.
 - Read `thvv/perf/results/env_info.json` (or `./results/env_info.json`) for hardware/network/dataset context.
 
 ---

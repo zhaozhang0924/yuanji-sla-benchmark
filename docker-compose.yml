@@ -55,7 +55,8 @@ services:
       - ./thvv/perf/datasets_clean:/app/thvv/perf/datasets_clean
       # 持久化压测报告与 env_info.json
       - ./thvv/perf/results:/app/thvv/perf/results
-      # 持久化效果评测报告
+      # 持久化质量评测数据集与报告
+      - ./thvv/eval/datasets:/app/thvv/eval/datasets
       - ./thvv/eval/results:/app/thvv/eval/results
       # 持久化 configs/.env（如使用配置文件方式）
       - ./thvv/configs:/app/thvv/configs

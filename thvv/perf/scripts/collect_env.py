@@ -25,9 +25,20 @@ from typing import Any, Dict, List, Optional
 SCRIPT_DIR = Path(__file__).resolve().parent
 PERF_DIR = SCRIPT_DIR.parent
 THVV_DIR = PERF_DIR.parent
+REPO_ROOT = THVV_DIR.parent
 
 LFS_POINTER_HEADER = "version https://git-lfs.github.com/spec/v1"
 BUCKETS = ["1k", "9k", "16k", "32k", "64k", "128k", "200k", "512k", "1m"]
+EVAL_REPO_MAP = {
+    "arxivmath": "evalscope--arxivmath",
+    "aime25": "evalscope--aime25",
+    "gpqa_diamond": "AI-ModelScope--gpqa_diamond",
+    "hle": "cais--hle",
+    "tau2_bench": "evalscope--tau2-bench-data",
+    "mmlu_pro": "TIGER-Lab--MMLU-Pro",
+    "simple_qa": "evalscope--SimpleQA",
+    "longbench_v2": "ZhipuAI--LongBench-v2",
+}
 
 
 def _run_cmd(cmd: List[str], timeout: int = 5) -> str:
@@ -179,6 +190,30 @@ def _dataset_status() -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def _eval_env_status() -> Dict[str, Any]:
+    candidates = [
+        Path(os.environ["THVV_EVAL_PYTHON"]) if os.environ.get("THVV_EVAL_PYTHON") else None,
+        REPO_ROOT / ".venv-eval" / "bin" / "python",
+        Path("/opt/venvs/eval/bin/python"),
+    ]
+    eval_py = next((p for p in candidates if p is not None and p.is_file()), None)
+    evalscope_ver = None
+    if eval_py:
+        evalscope_ver = _run_cmd([
+            str(eval_py), "-c",
+            "import importlib.metadata as m; print(m.version('evalscope'))"
+        ]) or None
+    repos_dir = THVV_DIR / "eval" / "datasets" / "repos"
+    ds_status: Dict[str, str] = {}
+    for key, dir_name in EVAL_REPO_MAP.items():
+        ds_status[key] = "cached" if (repos_dir / dir_name / ".mirror_complete").is_file() else "not_cached"
+    return {
+        "python": str(eval_py) if eval_py else None,
+        "evalscope": evalscope_ver,
+        "datasets": ds_status,
+    }
+
+
 def _config_status() -> Dict[str, Any]:
     env_file = THVV_DIR / "configs" / ".env"
     file_vars: Dict[str, str] = {}
@@ -234,6 +269,7 @@ def collect(skip_network: bool = False) -> Dict[str, Any]:
         },
         "network": _collect_network(skip_network),
         "datasets": _dataset_status(),
+        "eval": _eval_env_status(),
         "config": _config_status(),
     }
     return info
@@ -274,15 +310,28 @@ def print_summary(info: Dict[str, Any]) -> None:
         else:
             print(f"  {name:<12}: ✗ 不可达 ({p.get('error', '')})")
 
-    print("\n--- 数据集状态 (thvv/perf/datasets_clean) ---")
+    print("\n--- 性能压测数据集 (thvv/perf/datasets_clean) ---")
     ready = [b for b, s in info["datasets"].items() if s["status"] == "ready"]
     ptrs = [b for b, s in info["datasets"].items() if s["status"] == "lfs_pointer"]
     miss = [b for b, s in info["datasets"].items() if s["status"] == "missing"]
     print(f"  已就绪 ({len(ready)}/9): {' '.join(ready) if ready else '无'}")
     if ptrs:
-        print(f"  仅指针 ({len(ptrs)}/9): {' '.join(ptrs)}  ← 需运行 setup 下载")
+        print(f"  仅指针 ({len(ptrs)}/9): {' '.join(ptrs)}  ← 运行 setup --all 可补全")
     if miss:
         print(f"  缺失   ({len(miss)}/9): {' '.join(miss)}")
+
+    ev = info.get("eval") or {}
+    print("\n--- 质量评测环境与数据集 (eval) ---")
+    if ev.get("python"):
+        print(f"  独立环境 : ✓ {ev['python']} (evalscope={ev.get('evalscope') or '未安装'})")
+    else:
+        print("  独立环境 : 未初始化（运行 setup --all 自动安装）")
+    ev_ds = ev.get("datasets") or {}
+    ev_cached = [k for k, v in ev_ds.items() if v == "cached"]
+    ev_miss = [k for k, v in ev_ds.items() if v != "cached"]
+    print(f"  已缓存 ({len(ev_cached)}/{len(ev_ds)}): {' '.join(ev_cached) if ev_cached else '无'}")
+    if ev_miss:
+        print(f"  未缓存 ({len(ev_miss)}/{len(ev_ds)}): {' '.join(ev_miss)}")
 
 
 def main() -> int:

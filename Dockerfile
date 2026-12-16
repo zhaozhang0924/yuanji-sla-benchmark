@@ -40,7 +40,8 @@ COPY thvv/eval/requirements.txt /app/thvv/eval/requirements.txt
 RUN if [ -n "$PIP_INDEX_URL" ]; then PIP_ARGS="-i $PIP_INDEX_URL"; else PIP_ARGS=""; fi \
     && pip install $PIP_ARGS -r /app/thvv/perf/requirements.txt \
     && if [ "$INSTALL_EVAL" = "1" ]; then \
-         pip install $PIP_ARGS -r /app/thvv/eval/requirements.txt; \
+         python3 -m venv /opt/venvs/eval \
+         && /opt/venvs/eval/bin/pip install $PIP_ARGS -r /app/thvv/eval/requirements.txt; \
        fi
 
 # 2. Copy toolkit source

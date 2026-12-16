@@ -59,6 +59,11 @@ PROVIDER="${PROVIDER:-unknown}"
 
 # ---- 检测并安装缺失依赖 ----
 do_pip_install() {
+    if command -v uv >/dev/null 2>&1; then
+        uv pip install --python "$(command -v python3)" -r requirements.txt && return 0
+    elif [[ -x /opt/instance-tools/bin/uv ]]; then
+        /opt/instance-tools/bin/uv pip install --python "$(command -v python3)" -r requirements.txt && return 0
+    fi
     python3 -m pip install -r requirements.txt -q --root-user-action=ignore --no-cache-dir || {
         python3 -m pip install -r requirements.txt -q --force-reinstall --root-user-action=ignore --no-cache-dir || {
             echo "[fail] 依赖安装失败，请手动执行: pip install -r requirements.txt"
@@ -68,6 +73,9 @@ do_pip_install() {
 }
 
 ensure_eval_deps() {
+    if [[ "${THVV_EVAL_DEPS_READY:-0}" == "1" ]]; then
+        return 0
+    fi
     local lock_file="/tmp/ai_evaluagtion_eval_pip_install.lock"
     echo "[deps] 按 requirements.txt 固定版本安装效果评测依赖..."
     (

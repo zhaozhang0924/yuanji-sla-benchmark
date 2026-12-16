@@ -28,7 +28,7 @@ from typing import Dict, List, Tuple
 _PKG_DIR = Path(__file__).resolve().parent
 _ROOT_DIR = _PKG_DIR.parent
 
-# CLI 参数 → 环境变量映射（仅对 perf 生效，优先级高于环境变量与 .env）
+# CLI 参数 → 环境变量映射（优先级高于环境变量与 .env）
 _PERF_FLAG_TO_ENV: Dict[str, str] = {
     "--url": "API_URL",
     "--api-url": "API_URL",
@@ -53,6 +53,15 @@ _PERF_FLAG_TO_ENV: Dict[str, str] = {
     "--tokenizer-source": "TOKENIZER_SOURCE",
 }
 
+_EVAL_FLAG_TO_ENV: Dict[str, str] = {
+    "--url": "API_URL",
+    "--api-url": "API_URL",
+    "--api-key": "API_KEY",
+    "--model": "MODEL_NAME",
+    "--provider": "PROVIDER",
+    "--region": "REGION",
+}
+
 
 def _load_env() -> None:
     """加载 thvv/configs/.env 到环境变量（不覆盖已有的环境变量）"""
@@ -72,10 +81,9 @@ def _load_env() -> None:
             os.environ[key] = val
 
 
-def _extract_perf_flags(args: List[str]) -> Tuple[List[str], Dict[str, str]]:
-    """提取 perf CLI 覆盖参数为环境变量，剩余位置参数透传给 quickstart.sh。"""
-    # report 子命令拥有自己独立的 argparse 参数（如 --model / --admission-model），原样透传
-    if args and args[0] == "report":
+def _extract_flags(args: List[str], mapping: Dict[str, str], skip_subcmd: str = "") -> Tuple[List[str], Dict[str, str]]:
+    """提取 CLI 覆盖参数为环境变量，剩余位置参数透传给 quickstart.sh。"""
+    if skip_subcmd and args and args[0] == skip_subcmd:
         return args, {}
     rest: List[str] = []
     overrides: Dict[str, str] = {}
@@ -83,7 +91,7 @@ def _extract_perf_flags(args: List[str]) -> Tuple[List[str], Dict[str, str]]:
     while i < len(args):
         tok = args[i]
         matched = False
-        for flag, env_key in _PERF_FLAG_TO_ENV.items():
+        for flag, env_key in mapping.items():
             if tok == flag:
                 if i + 1 >= len(args):
                     raise SystemExit(f"参数错误: {flag} 缺少取值")
@@ -100,6 +108,10 @@ def _extract_perf_flags(args: List[str]) -> Tuple[List[str], Dict[str, str]]:
             rest.append(tok)
             i += 1
     return rest, overrides
+
+
+def _extract_perf_flags(args: List[str]) -> Tuple[List[str], Dict[str, str]]:
+    return _extract_flags(args, _PERF_FLAG_TO_ENV, skip_subcmd="report")
 
 
 def _run_quickstart(cmd: str, args: List[str], extra_env: Dict[str, str] | None = None) -> int:
@@ -133,8 +145,9 @@ def _run_subcommand(cmd: str, args: List[str]) -> int:
                 args = ["bench-all"] + args[1:]
             else:
                 args = ["bench"] + args
-    elif cmd == "eval" and args:
-        if args[0] not in ("bench", "list", "check"):
+    elif cmd == "eval":
+        args, extra_env = _extract_flags(args, _EVAL_FLAG_TO_ENV)
+        if args and args[0] not in ("bench", "list", "check"):
             args = ["bench"] + args
     return _run_quickstart(cmd, args, extra_env=extra_env)
 
@@ -145,10 +158,10 @@ def _help() -> int:
 用法: python3 thvv/cli.py <command> [args...]
 
 核心流程（新机器两步开跑）:
-  1. setup     一键初始化（装依赖 + 下载 LFS 数据集 + 预下载 tokenizer + 采集环境信息）
-               python3 thvv/cli.py setup
-               python3 thvv/cli.py setup --all              # 含 1m 超长档
-               python3 thvv/cli.py setup --buckets "1k 9k"  # 仅拉取指定档位
+  1. setup     一键初始化（默认 perf；--all 同时安装 perf + 独立 eval 全部环境与数据集）
+               python3 thvv/cli.py setup --all              # 全量：perf(1k~1m) + 独立 eval 环境与质量数据集
+               python3 thvv/cli.py setup                    # 仅 perf（1k~512k + 分词器 + 环境信息）
+               python3 thvv/cli.py setup --buckets "1k 9k"  # 仅拉取指定性能档位
 
   2. perf      一键性能压测（支持 CLI 参数直接覆盖，无需手动改 .env）
                python3 thvv/cli.py perf bench-all \\

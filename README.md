@@ -39,10 +39,13 @@ docker run --rm --network host \
 
 常用可选参数：
 ```bash
-# 连带下载 1m 超长档数据集（共 9 档，约 698 MB）
+# 全量初始化：同时装好 perf + 独立 eval 环境（evalscope==1.9.0）+ 性能 1k~1m 全 9 档 + 质量评测核心数据集
 docker compose run --rm bench setup --all
 
-# 只下载指定档位数据集（快速验证）
+# 仅补充安装独立 eval 环境与质量评测数据集（perf 仍保持默认 1k~512k）
+docker compose run --rm bench setup --with-eval
+
+# 只下载指定档位性能压测数据集（快速验证）
 docker compose run --rm bench setup --buckets "1k 9k 32k"
 
 # 单独采集/查看机器与环境信息（支持 --json）
@@ -209,13 +212,22 @@ docker compose run --rm bench perf report \
 
 ## 五、效果评测（Eval，可选）
 
-如需同时使用内置的 18 个精度/效果评测数据集（ArXiv-Math、GPQA-Diamond、HLE、MMLU-Pro、LiveCodeBench、SWE-Bench 及 6 个多模态数据集），构建镜像时开启 `INSTALL_EVAL=1` 即可：
+支持内置的 18 个精度/效果评测数据集（ArXiv-Math、GPQA-Diamond、HLE、MMLU-Pro、LiveCodeBench、SWE-Bench 及 6 个多模态数据集）。`eval` 使用独立的隔离虚拟环境（固定 `evalscope==1.9.0`），不会与性能压测的 `evalscope` 版本冲突：
 
 ```bash
+# 方式 1：直接通过 setup --all（或在构建镜像时传 INSTALL_EVAL=1）一次性装好 perf + eval 全部环境与数据集
 INSTALL_EVAL=1 docker compose build
+docker compose run --rm bench setup --all
+
+# 列出支持的 18 个数据集
 docker compose run --rm bench eval list
-API_URL="https://你的服务地址/v1/chat/completions" API_KEY="你的密钥" MODEL_NAME="你的模型名" \
-  docker compose run --rm bench eval bench arxivmath --limit 30 --repeats 1 --eval_batch_size 10
+
+# 一条命令启动质量评测（支持 --url/--api-key/--model 直传）
+docker compose run --rm bench eval bench arxivmath \
+  --url "https://你的服务地址/v1/chat/completions" \
+  --api-key "你的密钥" \
+  --model "你的模型名" \
+  --limit 30 --repeats 1 --eval_batch_size 10
 ```
 
 详见 [`thvv/eval/README.md`](./thvv/eval/README.md) 与效果验收基线 [`thvv/eval/效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx)。

@@ -38,9 +38,10 @@ What this single command does automatically:
 
 Useful options:
 ```bash
-docker compose run --rm bench setup --all                  # Include 1m context bucket (~698 MB total)
-docker compose run --rm bench setup --buckets "1k 9k 32k"  # Download only specific buckets
-docker compose run --rm bench env-info --json              # Inspect/export machine & network info
+docker compose run --rm bench setup --all                  # Full setup: perf (1k~1m) + isolated eval env (evalscope==1.9.0) + core eval datasets
+docker compose run --rm bench setup --with-eval            # Add isolated eval env + core eval datasets (keeps perf at 1k~512k)
+docker compose run --rm bench setup --buckets "1k 9k 32k"  # Download only specific perf buckets
+docker compose run --rm bench env-info --json              # Inspect/export machine, perf & eval info
 ```
 
 ---
