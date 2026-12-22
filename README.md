@@ -95,7 +95,35 @@ yuanji-bench perf bench-all \
   --model "claude-3-5-sonnet-20241022"
 ```
 
-### 3. 一条命令质量评测（自动切入独立 `evalscope==1.9.0` 环境）
+### 3. 场景化多轮高缓存压测（`chat` / `code` / `agent`，KV > 90%）
+
+针对真实多人并发多轮场景，内置三套预设 Profile（定义在 [`thvv/perf/scenarios.json`](./thvv/perf/scenarios.json)），底层参数（共享底盘 `C0`、单轮增量 `Δ`、`max_tokens`、轮数、`warmup_num=8`）默认配好，采用 **4 组 128-token 对齐共享底盘 + 全局唯一增量**，预热后 KV 缓存命中率稳定超过 **90%**（跑完自动输出 `scenario_check.json` 核验结果）：
+
+| 场景 | 语料来源 | 共享底盘 `C0` | 单轮增量 `Δ` | `max_tokens` | 轮数 | 默认 `N/P` | 预热预计 KV% | 冷启预计 KV% |
+|---|---|---:|---:|---:|---:|:---:|---:|---:|
+| **`chat`** | `datasets_clean` 中文语料 | `10,240` | `256` | `384` | `12` | `20 / 8` | **`95.66%`** | `89.57%` |
+| **`code`** | `SWE-smith-trajectories` | `131,072` | `1,600` | `512` | `12` | `16 / 4` | **`98.57%`** | **`91.00%`** |
+| **`agent`** | `SWE-smith-trajectories` | `61,440` | `1,024` | `1,280` | `12` | `16 / 4` | **`97.08%`** | **`90.26%`** |
+
+```bash
+# 查看三套场景默认参数与预计 KV 命中率
+yuanji-bench perf scenarios
+
+# 一条命令开跑（数据集缺失时自动拉取/构建，支持 yuanji-bench-bg start 后台运行）
+yuanji-bench perf chat  --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "你的模型名"
+yuanji-bench perf code  --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "你的模型名"
+yuanji-bench perf agent --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "你的模型名"
+
+# 按需覆盖会话数/并发或目标阈值
+yuanji-bench-bg start perf code 16 4 --url ... --api-key ... --model ... --target-kv 0.95
+
+# 如需直接回放原始 SWE-smith-trajectories（无 Docker，xml/ticks/tool 分片）
+yuanji-bench perf bench-swe 20 4 --url ... --api-key ... --model ... --swe-split xml --max-turns 10 --max-tokens 1024
+```
+
+常用覆盖参数：`--init-ctx`、`--delta-tokens`、`--max-turns`、`--max-tokens`、`--target-kv`、`--warmup-num`、`--swe-split`、`--dataset-path`。
+
+### 4. 一条命令质量评测（自动切入独立 `evalscope==1.9.0` 环境）
 
 ```bash
 # 查看支持的 18 个数据集
@@ -111,7 +139,7 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
 
 > 需要 LLM Judge 的数据集（`hle` / `simple_qa`）需额外传 `--judge_api_key <KEY>`；详见 [`thvv/eval/README.md`](./thvv/eval/README.md) 与效果验收标准 [`thvv/eval/效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx)。
 
-### 4. 自动算保本折数 & 生成单机收益矩阵报告（可选）
+### 5. 自动算保本折数 & 生成单机收益矩阵报告（可选）
 
 支持按**单台月租金**（如 `50000` 元/台·月）或**卡时价 × 汇率**（如 `6 USD/卡·时 × 6.69`）结合模型官方输入/缓存命中/输出单价，自动算出各负载率（20%–60%）下的**保本折数**、各折扣（1–10 折）下的**保本负载率**与**月利润矩阵（万元/台·月）**：
 
@@ -282,10 +310,13 @@ yuanji-bench perf report \
     ├── bg.sh                          # 后台压测/评测任务管理器（yuanji-bench-bg：start/status/logs/stop/stop-all）
     ├── configs/                       # env.example 配置模板（可选持久化配置 configs/.env）
     ├── perf/                          # 性能压测模块（运行于独立 .venv）
-    │   ├── run.sh                     # check / bench / bench-all / report / revenue
+    │   ├── run.sh                     # check / bench / bench-all / scenarios / chat / code / agent / bench-swe / report / revenue
+    │   ├── scenarios.json             # chat / code / agent 多轮高缓存命中 (>90%) 场景预设配置
     │   ├── datasets_clean/            # 9 档脱敏+前缀缓存压测数据集（1k~1m，Git LFS 托管）
     │   ├── scripts/
     │   │   ├── fetch_datasets.py      # 免 git-lfs 数据集下载与 SHA256 校验器（海外/国内通用）
+    │   │   ├── fetch_swe_smith.py     # SWE-bench/SWE-smith-trajectories 分散采样与清洗器（免 Docker）
+    │   │   ├── build_scenario_dataset.py # 按 scenarios.json 构建 chat/code/agent 高缓存多轮数据集
     │   │   ├── collect_env.py         # 机器硬件/GPU/网络区域/perf+eval 环境采集器
     │   │   ├── setup_tokenizer.py     # 自动识别海外 HuggingFace / 国内 ModelScope 的分词器下载器
     │   │   ├── calc_revenue.py        # 单机收益成本与保本折数测算引擎（联动公式 Excel + HTML + JSON）

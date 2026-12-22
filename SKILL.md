@@ -88,6 +88,16 @@ Useful optional flags:
   - `--gpu-count 8 --machine-name <name> --input-price 8 --cache-hit-price 2 --output-price 28`
   - Standalone post-hoc calculation: `yuanji-bench revenue --run-dir <dir> --monthly-cost 50000 --input-price 8 --cache-hit-price 2 --output-price 28`
 
+Optional **multi-turn high-KV-hit (>90%) scenario presets** (defined in `thvv/perf/scenarios.json`, datasets auto-built on demand; writes `scenario_check.json` with `kv_hit_pass`):
+```bash
+yuanji-bench perf scenarios
+yuanji-bench perf chat  --url "<API_URL>" --api-key "<API_KEY>" --model "<MODEL_NAME>"   # C0=10k, Δ=256, out=384, T=12
+yuanji-bench perf code  --url "<API_URL>" --api-key "<API_KEY>" --model "<MODEL_NAME>"   # C0=128k, Δ=1600, out=512, T=12
+yuanji-bench perf agent --url "<API_URL>" --api-key "<API_KEY>" --model "<MODEL_NAME>"   # C0=60k, Δ=1024, out=1280, T=12
+# Direct raw SWE-smith-trajectories replay (no Docker)
+yuanji-bench perf bench-swe 20 4 --url "<API_URL>" --api-key "<API_KEY>" --model "<MODEL_NAME>" --swe-split xml --max-turns 10 --max-tokens 1024
+```
+
 Optional quality evaluation (runs automatically in isolated `.venv-eval` with `evalscope==1.9.0`):
 ```bash
 yuanji-bench eval list

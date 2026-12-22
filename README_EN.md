@@ -68,6 +68,26 @@ yuanji-bench perf bench-all \
   --model "your-model-name"
 ```
 
+### Scenario-Based Multi-Turn Benchmarks (`chat` / `code` / `agent`, KV > 90%)
+
+Pre-configured multi-turn workload presets defined in [`thvv/perf/scenarios.json`](./thvv/perf/scenarios.json) using **4 shared 128-token-aligned base prefixes (`C0`) + `warmup_num=8` + globally unique per-turn deltas (`Δ`)** so KV cache hit rate stays **>90%** (verified automatically into `scenario_check.json`):
+
+| Scenario | Corpus | Shared `C0` | Turn `Δ` | `max_tokens` | Turns | Default `N/P` | Est. KV (Warm) | Est. KV (Cold) |
+|---|---|---:|---:|---:|---:|:---:|---:|---:|
+| **`chat`** | `datasets_clean` (ZH) | `10,240` | `256` | `384` | `12` | `20 / 8` | **`95.66%`** | `89.57%` |
+| **`code`** | `SWE-smith-trajectories` | `131,072` | `1,600` | `512` | `12` | `16 / 4` | **`98.57%`** | **`91.00%`** |
+| **`agent`** | `SWE-smith-trajectories` | `61,440` | `1,024` | `1,280` | `12` | `16 / 4` | **`97.08%`** | **`90.26%`** |
+
+```bash
+yuanji-bench perf scenarios
+yuanji-bench perf chat  --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "your-model-name"
+yuanji-bench perf code  --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "your-model-name"
+yuanji-bench perf agent --url "http://127.0.0.1:18000/v1/chat/completions" --api-key "EMPTY" --model "your-model-name"
+
+# Direct raw SWE-smith-trajectories replay (no Docker)
+yuanji-bench perf bench-swe 20 4 --url ... --api-key ... --model ... --swe-split xml --max-turns 10 --max-tokens 1024
+```
+
 ### Quality Evaluation (18 Datasets, Isolated `evalscope==1.9.0`)
 
 ```bash
