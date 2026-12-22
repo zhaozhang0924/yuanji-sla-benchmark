@@ -216,7 +216,33 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
 
 ## 三、让你的大模型 / AI Agent 在部署过程中自动调用本工具评测
 
-支持 **Claude Code、Cursor、Codex、Antigravity、OpenClaw** 或自研运维/部署 Agent。提供「一键复制 Prompt」和「标准 Skill」两种方式：
+支持 **Claude Code、Cursor、Codex、Antigravity、OpenClaw** 或自研运维/部署 Agent。提供「一键复制快速场景压测」「全量 SLA Prompt」和「标准 Skill」三种方式：
+
+### 方式 0：一键复制直接生成 & 快速压测（`chat` / `code` / `agent` 极速版，KV > 90%）
+
+> 适合拿机后**最快跑通**多轮高缓存场景压测。把尖括号里的地址、密钥、模型名替换后整段发给大模型即可自动安装 Skill、准备环境、构建数据集并输出结论：
+
+```text
+请使用 https://github.com/zhaozhang0924/yuanji-sla-benchmark 的标准 Skill，快速对我当前的大模型服务执行多轮高缓存（KV > 90%）场景压测（chat / code / agent 任选其一或全跑，底层参数已默认配好）：
+
+1. 拉取仓库并初始化 perf 隔离环境（不污染宿主机 SGLang/vLLM；若已存在仓库请 git pull）：
+   git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
+   bash thvv/quickstart.sh setup
+
+2. （可选）将该仓库 SKILL.md 安装到当前 Agent 的 skills 目录，后续可直接调用：
+   mkdir -p ~/.claude/skills/yuanji-sla-benchmark && cp SKILL.md ~/.claude/skills/yuanji-sla-benchmark/SKILL.md
+
+3. 一键自动生成对应场景多轮数据集并执行快速压测（默认 4 组 128-token 共享底盘 + warmup_num=8，确保 KV > 90%；若需后台运行请改用 yuanji-bench-bg start）：
+   # 先选一个快速跑通，默认依次推荐 chat -> agent -> code（如需自定义规模可在场景后加 N P，例如 code 16 4）
+   yuanji-bench perf chat  --url "<替换为完整接口地址，如 http://127.0.0.1:18000/v1/chat/completions>" --api-key "<替换为 API_KEY，本地无鉴权填 EMPTY>" --model "<替换为模型名>"
+   yuanji-bench perf code  --url "<同上 API_URL>" --api-key "<同上 API_KEY>" --model "<同上 MODEL_NAME>"
+   yuanji-bench perf agent --url "<同上 API_URL>" --api-key "<同上 API_KEY>" --model "<同上 MODEL_NAME>"
+
+4. 压测结束后，直接读取每个场景目录 thvv/perf/results/perf-scenario-<scene>-*/ 下的 perf_summary.json 与 scenario_check.json，输出：
+   - 每个场景（chat / code / agent）的成功率、TTFT Avg/P90、Output Rate(t/s)、Output TPS；
+   - 实际 KV 缓存命中率（actual_kv_hit）及是否达标 >= 90%（kv_hit_pass）；若未达标，排查 prefix caching、多实例路由打散与 warmup_num；
+   - 附上 HTML / Excel / JSON 报告本地绝对路径。
+```
 
 ### 方式 1：直接复制这段 Prompt 发给你的大模型（开箱即用）
 

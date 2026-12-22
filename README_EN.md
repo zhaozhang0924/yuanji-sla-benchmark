@@ -118,7 +118,29 @@ yuanji-bench revenue --run-dir thvv/perf/results/_group_<ts> \
 
 ## 3. Let Your LLM / AI Agent Run Benchmarks Automatically
 
-Copy-paste the prompt below or load [`SKILL.md`](./SKILL.md) into Claude Code, Cursor, Codex, Antigravity, or any deployment agent:
+Copy-paste either prompt below or load [`SKILL.md`](./SKILL.md) into Claude Code, Cursor, Codex, Antigravity, or any deployment agent:
+
+### Fast One-Click Scenario Prompt (`chat` / `code` / `agent`, KV > 90%)
+
+```text
+Use https://github.com/zhaozhang0924/yuanji-sla-benchmark to run fast multi-turn high-cache-hit (KV > 90%) scenario benchmarks against my LLM endpoint:
+
+1. Clone (or git pull) and set up the isolated perf environment (no Docker required):
+   git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
+   bash thvv/quickstart.sh setup
+
+2. (Optional) Register SKILL.md for future runs:
+   mkdir -p ~/.claude/skills/yuanji-sla-benchmark && cp SKILL.md ~/.claude/skills/yuanji-sla-benchmark/SKILL.md
+
+3. Auto-build datasets and run the pre-configured scenario benchmarks (chat / code / agent):
+   yuanji-bench perf chat  --url "<FULL_API_URL>" --api-key "<API_KEY or EMPTY>" --model "<MODEL_NAME>"
+   yuanji-bench perf code  --url "<FULL_API_URL>" --api-key "<API_KEY or EMPTY>" --model "<MODEL_NAME>"
+   yuanji-bench perf agent --url "<FULL_API_URL>" --api-key "<API_KEY or EMPTY>" --model "<MODEL_NAME>"
+
+4. Read perf_summary.json and scenario_check.json under each thvv/perf/results/perf-scenario-<scene>-*/ directory and report success rate, TTFT Avg/P90, Output Rate (t/s), Output TPS, actual_kv_hit, kv_hit_pass (>=90%), tuning tips if below 90%, and report paths.
+```
+
+### Full Matrix Prompt (`1k ~ 512k`)
 
 ```text
 Use https://github.com/zhaozhang0924/yuanji-sla-benchmark to run an SLA performance benchmark against my deployed LLM endpoint:
