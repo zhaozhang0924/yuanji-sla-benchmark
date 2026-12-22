@@ -38,8 +38,15 @@ PERF_DIR = os.path.dirname(HERE)
 DEFAULT_OUT_DIR = os.path.join(PERF_DIR, "datasets_swe")
 DEFAULT_WORDS = os.path.join(HERE, "sensitive_words.txt")
 HF_DATASET = "SWE-bench/SWE-smith-trajectories"
-HF_SPLITS_URL = "https://datasets-server.huggingface.co/splits"
-HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
+MS_DATASET_BASE = "https://modelscope.cn/datasets/SWE-bench/SWE-smith-trajectories/resolve/master"
+MS_SPLIT_SHARD = {
+    "xml": "data/xml-00000-of-00008.parquet",
+    "ticks": "data/ticks-00000-of-00008.parquet",
+    "tool": "data/tool-00000-of-00008.parquet",
+}
+_HF_DS_SERVER = os.environ.get("HF_DATASETS_SERVER", "https://datasets-server.huggingface.co").rstrip("/")
+HF_SPLITS_URL = f"{_HF_DS_SERVER}/splits"
+HF_ROWS_URL = f"{_HF_DS_SERVER}/rows"
 
 sys.path.insert(0, HERE)
 try:
@@ -48,6 +55,11 @@ except Exception:
     SpanFinder = None
     load_words = None
     mask_obj = None
+
+try:
+    from net_region import choose_hub_order  # type: ignore
+except Exception:
+    choose_hub_order = None  # type: ignore
 
 
 def http_get_json(url: str, timeout: int = 30, retries: int = 4) -> Dict[str, Any]:
@@ -85,6 +97,202 @@ def fetch_rows_page(split: str, offset: int, length: int) -> Tuple[List[Dict[str
     total = int(data.get("num_rows_total") or 0)
     rows = [item.get("row", {}) for item in data.get("rows", [])]
     return rows, total
+
+
+def _choose_swe_sources(cli_source: str) -> Tuple[str, ...]:
+    src = (cli_source or os.environ.get("SWE_SOURCE", "auto")).strip().lower()
+    if src in ("ms", "modelscope"):
+        return ("modelscope", "hf")
+    if src in ("hf", "huggingface"):
+        return ("hf", "modelscope")
+    if choose_hub_order is not None:
+        return choose_hub_order("SWE_SOURCE")
+    region = os.environ.get("REGION", "").strip().lower()
+    return ("modelscope", "hf") if region == "cn" else ("hf", "modelscope")
+
+
+def _download_ms_parquet_shard(split: str, cache_dir: str) -> str:
+    """从 ModelScope 下载单个 parquet 分片（~105 MB，含 ~3200 条轨迹）并缓存复用。"""
+    rel = MS_SPLIT_SHARD[split]
+    os.makedirs(cache_dir, exist_ok=True)
+    local_pq = os.path.join(cache_dir, os.path.basename(rel))
+    if os.path.isfile(local_pq) and os.path.getsize(local_pq) > 10 * 1024 * 1024:
+        print(f"[modelscope] 命中本地分片缓存: {local_pq}", flush=True)
+        return local_pq
+
+    url = f"{MS_DATASET_BASE}/{rel}"
+    tmp_pq = local_pq + ".tmp"
+    print(f"[modelscope] 正在从 ModelScope 下载单分片 ({rel}) <- {url}", flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "yuanji-sla-benchmark/fetch_swe_smith"})
+    t0 = time.monotonic()
+    downloaded = 0
+    last_pct = -1
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp, open(tmp_pq, "wb") as out:
+            cl = resp.headers.get("Content-Length")
+            total = int(cl) if cl and cl.isdigit() else 0
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                downloaded += len(chunk)
+                if total > 0:
+                    pct = int(downloaded * 100 / total)
+                    if pct >= last_pct + 25 or pct == 100:
+                        speed = (downloaded / 1024 / 1024) / max(time.monotonic() - t0, 1e-3)
+                        print(
+                            f"    ... {os.path.basename(rel)}: {downloaded / 1024 / 1024:.1f} / "
+                            f"{total / 1024 / 1024:.1f} MB ({pct}%, {speed:.1f} MB/s)",
+                            flush=True,
+                        )
+                        last_pct = pct
+        os.replace(tmp_pq, local_pq)
+        return local_pq
+    except Exception:
+        if os.path.exists(tmp_pq):
+            os.remove(tmp_pq)
+        raise
+
+
+def _sample_from_modelscope(
+    args: argparse.Namespace,
+    out_dir: str,
+    finder: Any,
+) -> Tuple[List[Tuple[str, bool, str, List[Dict[str, str]]]], int, int]:
+    cache_dir = os.path.join(out_dir, ".cache")
+    pq_path = _download_ms_parquet_shard(args.split, cache_dir)
+
+    rows_list: List[Dict[str, Any]] = []
+    try:
+        import pyarrow.parquet as pq  # type: ignore
+
+        table = pq.read_table(
+            pq_path,
+            columns=["traj_id", "instance_id", "resolved", "model", "messages"],
+        )
+        rows_list = table.to_pylist()
+    except Exception:
+        import pandas as pd  # type: ignore
+
+        df = pd.read_parquet(pq_path, columns=["traj_id", "instance_id", "resolved", "model", "messages"])
+        rows_list = df.to_dict(orient="records")
+
+    rng = random.Random(args.seed)
+    indices = list(range(len(rows_list)))
+    rng.shuffle(indices)
+
+    repo_counts: Counter = Counter()
+    seen_traj: set = set()
+    kept: List[Tuple[str, bool, str, List[Dict[str, str]]]] = []
+    scanned = 0
+    sanitized_hits = 0
+
+    for idx in indices:
+        if len(kept) >= args.count:
+            break
+        row = rows_list[idx]
+        scanned += 1
+        traj_id = str(row.get("traj_id") or "")
+        if traj_id and traj_id in seen_traj:
+            continue
+        resolved = bool(row.get("resolved"))
+        if args.only_resolved and not resolved:
+            continue
+        inst_id = str(row.get("instance_id") or "")
+        repo = extract_repo(inst_id)
+        if args.per_repo_max > 0 and repo_counts[repo] >= args.per_repo_max:
+            continue
+        try:
+            msgs = normalize_messages(row.get("messages"), max_user_turns=args.max_turns)
+        except Exception:
+            continue
+        if sum(1 for m in msgs if m["role"] == "user") < args.min_turns:
+            continue
+        if finder and mask_obj and mask_obj(msgs, finder) > 0:
+            sanitized_hits += 1
+        if traj_id:
+            seen_traj.add(traj_id)
+        repo_counts[repo] += 1
+        kept.append((repo, resolved, str(row.get("model") or ""), msgs))
+
+    print(
+        f"[modelscope] 分片共 {len(rows_list)} 行，扫描 {scanned} 行，采样 {len(kept)}/{args.count} 条 "
+        f"(repos={len(repo_counts)})",
+        flush=True,
+    )
+    return kept, scanned, sanitized_hits
+
+
+def _sample_from_hf(
+    args: argparse.Namespace,
+    finder: Any,
+) -> Tuple[List[Tuple[str, bool, str, List[Dict[str, str]]]], int, int]:
+    _, total_rows = fetch_rows_page(args.split, offset=0, length=1)
+    if total_rows <= 0:
+        raise RuntimeError(f"无法获取 {HF_DATASET} ({args.split}) 总行数")
+    print(f"[hf] {HF_DATASET} split={args.split} total_rows={total_rows}", flush=True)
+
+    rng = random.Random(args.seed)
+    page_size = max(1, min(args.page_size, 100))
+    max_offset = max(0, total_rows - page_size)
+    bucket_count = max(args.max_pages, 1)
+    step = max(1, max_offset // bucket_count) if max_offset > 0 else 1
+    offsets = []
+    for i in range(bucket_count):
+        base = min(i * step, max_offset)
+        jitter = rng.randint(0, max(0, min(step - 1, max_offset - base))) if step > 1 else 0
+        offsets.append(base + jitter)
+    rng.shuffle(offsets)
+
+    repo_counts: Counter = Counter()
+    seen_traj: set = set()
+    kept: List[Tuple[str, bool, str, List[Dict[str, str]]]] = []
+    scanned = 0
+    sanitized_hits = 0
+
+    for p_idx, offset in enumerate(offsets, 1):
+        if len(kept) >= args.count:
+            break
+        try:
+            rows, _ = fetch_rows_page(args.split, offset=offset, length=page_size)
+        except Exception as e:
+            print(f"[warn] 分页 {p_idx}/{len(offsets)} offset={offset} 失败，跳过: {e}", flush=True)
+            continue
+
+        for row in rows:
+            scanned += 1
+            if len(kept) >= args.count:
+                break
+            traj_id = str(row.get("traj_id") or "")
+            if traj_id and traj_id in seen_traj:
+                continue
+            resolved = bool(row.get("resolved"))
+            if args.only_resolved and not resolved:
+                continue
+            inst_id = str(row.get("instance_id") or "")
+            repo = extract_repo(inst_id)
+            if args.per_repo_max > 0 and repo_counts[repo] >= args.per_repo_max:
+                continue
+            try:
+                msgs = normalize_messages(row.get("messages"), max_user_turns=args.max_turns)
+            except Exception:
+                continue
+            if sum(1 for m in msgs if m["role"] == "user") < args.min_turns:
+                continue
+            if finder and mask_obj and mask_obj(msgs, finder) > 0:
+                sanitized_hits += 1
+            if traj_id:
+                seen_traj.add(traj_id)
+            repo_counts[repo] += 1
+            kept.append((repo, resolved, str(row.get("model") or ""), msgs))
+
+        print(
+            f"[fetch] page {p_idx}/{len(offsets)} offset={offset} scanned={scanned} "
+            f"kept={len(kept)}/{args.count} repos={len(repo_counts)}",
+            flush=True,
+        )
+    return kept, scanned, sanitized_hits
 
 
 def extract_repo(instance_id: str) -> str:
@@ -254,6 +462,12 @@ def main() -> int:
     ap.add_argument("--page-size", type=int, default=20, help="每页拉取行数（建议 10~30，控制内存与响应时间）")
     ap.add_argument("--seed", type=int, default=20261221, help="随机打散偏移的种子")
     ap.add_argument("--no-sanitize", action="store_true", help="跳过敏感词扫描/脱敏")
+    ap.add_argument(
+        "--source",
+        default=os.environ.get("SWE_SOURCE", "auto"),
+        choices=["auto", "modelscope", "hf"],
+        help="数据源：auto（国内自动走 ModelScope，海外走 HF）/ modelscope / hf",
+    )
     ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="输出目录")
     ap.add_argument("--out-file", default="", help="输出 JSONL 文件名（默认 swe_smith_<split>.jsonl）")
     args = ap.parse_args()
@@ -270,81 +484,32 @@ def main() -> int:
         finder = SpanFinder(words, spaced=True)
         print(f"[sanitize] 已加载敏感词表: {len(words)} 条", flush=True)
 
-    # 先探 1 行拿到 total rows
-    _, total_rows = fetch_rows_page(args.split, offset=0, length=1)
-    if total_rows <= 0:
-        raise RuntimeError(f"无法获取 {HF_DATASET} ({args.split}) 总行数")
-    print(f"[hf] {HF_DATASET} split={args.split} total_rows={total_rows}", flush=True)
+    sources = _choose_swe_sources(args.source)
+    print(f"[swe] 数据源顺序: {' -> '.join(sources)}", flush=True)
 
-    # 生成分散且确定性的偏移列表，尽量覆盖不同仓库
-    rng = random.Random(args.seed)
-    page_size = max(1, min(args.page_size, 100))
-    max_offset = max(0, total_rows - page_size)
-    bucket_count = max(args.max_pages, 1)
-    step = max(1, max_offset // bucket_count) if max_offset > 0 else 1
-    offsets = []
-    for i in range(bucket_count):
-        base = min(i * step, max_offset)
-        jitter = rng.randint(0, max(0, min(step - 1, max_offset - base))) if step > 1 else 0
-        offsets.append(base + jitter)
-    rng.shuffle(offsets)
-
-    repo_counts: Counter = Counter()
-    seen_traj: set = set()
     kept: List[Tuple[str, bool, str, List[Dict[str, str]]]] = []
     scanned = 0
     sanitized_hits = 0
+    used_source = ""
+    errors: List[str] = []
 
-    for p_idx, offset in enumerate(offsets, 1):
-        if len(kept) >= args.count:
-            break
+    for src in sources:
         try:
-            rows, _ = fetch_rows_page(args.split, offset=offset, length=page_size)
-        except Exception as e:
-            print(f"[warn] 分页 {p_idx}/{len(offsets)} offset={offset} 失败，跳过: {e}", flush=True)
-            continue
-
-        for row in rows:
-            scanned += 1
-            if len(kept) >= args.count:
+            if src == "modelscope":
+                kept, scanned, sanitized_hits = _sample_from_modelscope(args, out_dir, finder)
+            else:
+                kept, scanned, sanitized_hits = _sample_from_hf(args, finder)
+            if kept:
+                used_source = src
                 break
-            traj_id = str(row.get("traj_id") or "")
-            if traj_id and traj_id in seen_traj:
-                continue
-            resolved = bool(row.get("resolved"))
-            if args.only_resolved and not resolved:
-                continue
-            inst_id = str(row.get("instance_id") or "")
-            repo = extract_repo(inst_id)
-            if args.per_repo_max > 0 and repo_counts[repo] >= args.per_repo_max:
-                continue
-
-            try:
-                msgs = normalize_messages(row.get("messages"), max_user_turns=args.max_turns)
-            except Exception:
-                continue
-
-            user_turns = sum(1 for m in msgs if m["role"] == "user")
-            if user_turns < args.min_turns:
-                continue
-
-            if finder and mask_obj:
-                if mask_obj(msgs, finder) > 0:
-                    sanitized_hits += 1
-
-            if traj_id:
-                seen_traj.add(traj_id)
-            repo_counts[repo] += 1
-            kept.append((repo, resolved, str(row.get("model") or ""), msgs))
-
-        print(
-            f"[fetch] page {p_idx}/{len(offsets)} offset={offset} scanned={scanned} "
-            f"kept={len(kept)}/{args.count} repos={len(repo_counts)}",
-            flush=True,
-        )
+        except Exception as exc:
+            errors.append(f"{src}: {exc}")
+            print(f"[warn] via {src} 拉取失败，尝试回退: {exc}", file=sys.stderr, flush=True)
 
     if not kept:
-        raise RuntimeError("未采集到任何符合条件的轨迹样本")
+        raise RuntimeError(f"未采集到任何符合条件的轨迹样本（{'; '.join(errors)}）")
+
+    page_size = max(1, min(args.page_size, 100))
 
     with open(out_path, "w", encoding="utf-8") as fh:
         for _, _, _, msgs in kept:
@@ -352,7 +517,7 @@ def main() -> int:
 
     stats = collect_stats(kept)
     meta = {
-        "source": HF_DATASET,
+        "source": f"{used_source}:{HF_DATASET}",
         "split": args.split,
         "output_file": out_name,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),

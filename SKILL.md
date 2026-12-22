@@ -18,16 +18,17 @@ Repository: `https://github.com/zhaozhang0924/yuanji-sla-benchmark`
 Works natively on Vast.ai / RunPod / Kubernetes GPU containers, VMs, and bare-metal servers without touching host or SGLang/vLLM Python packages:
 
 ```bash
-git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git
 cd yuanji-sla-benchmark
 bash thvv/quickstart.sh setup --all
 ```
 
 What `setup --all` does:
+- Auto-detects China (`cn`) vs overseas network latency: in China, automatically switches to the fastest domestic PyPI mirror (Aliyun/TUNA/Tencent) and routes tokenizer, eval datasets, and SWE-smith through **ModelScope** first (passing local cached tokenizer paths to `evalscope`).
 - Creates isolated `.venv` for `perf` (`evalscope[perf]`) and isolated `.venv-eval` for `eval` (pinned `evalscope==1.9.0`).
 - Installs global commands `yuanji-bench` and `yuanji-bench-bg`.
-- Downloads & verifies all 9 perf datasets (`1k ~ 1m`) and pre-caches the 6 default quality eval datasets (`arxivmath`, `aime25`, `mmlu_pro`, `gpqa_diamond`, `hle`, `longbench_v2`).
-- Pre-caches tokenizer (`zai-org/GLM-4.6`) with overseas HuggingFace / China ModelScope auto-detection.
+- Downloads & verifies all 9 perf datasets (`1k ~ 1m`, multi-threaded, supports `--ms-dataset-repo` / `--base-url`) and pre-caches the 6 default quality eval datasets (`arxivmath`, `aime25`, `mmlu_pro`, `gpqa_diamond`, `hle`, `longbench_v2`).
+- Pre-caches tokenizer (`zai-org/GLM-4.6`) with ModelScope / HuggingFace auto-selection.
 - Writes machine, GPU, network, and dataset snapshot to `thvv/perf/results/env_info.json`.
 
 > Need perf-only (faster, skips `eval` and `1m` bucket)? Run `bash thvv/quickstart.sh setup`.

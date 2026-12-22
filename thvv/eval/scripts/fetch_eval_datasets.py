@@ -25,7 +25,17 @@ from typing import Dict, List, Optional, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 EVAL_DIR = SCRIPT_DIR.parent
+THVV_DIR = EVAL_DIR.parent
 DEFAULT_DATASET_DIR = EVAL_DIR / "datasets"
+
+_PERF_SCRIPTS = THVV_DIR / "perf" / "scripts"
+if _PERF_SCRIPTS.is_dir() and str(_PERF_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_PERF_SCRIPTS))
+
+try:
+    from net_region import choose_hub_order as _shared_choose_hub_order  # type: ignore
+except Exception:
+    _shared_choose_hub_order = None  # type: ignore
 
 # 与 run_eval.py 的 repo_map 严格保持一致
 # 字段: key -> (local_repo_dir, hf_repo_id, ms_repo_id, description)
@@ -86,16 +96,18 @@ def _hf_reachable() -> bool:
 
 
 def _choose_hub_order() -> Tuple[str, str]:
+    if _shared_choose_hub_order is not None:
+        return _shared_choose_hub_order("EVAL_DATASET_HUB")
     hub = os.environ.get("EVAL_DATASET_HUB", "auto").strip().lower()
     region = os.environ.get("REGION", "").strip().lower()
     if hub in ("hf", "huggingface"):
         return ("hf", "modelscope")
     if hub in ("ms", "modelscope"):
         return ("modelscope", "hf")
-    if region == "overseas" or os.environ.get("HF_ENDPOINT"):
-        return ("hf", "modelscope")
     if region == "cn":
         return ("modelscope", "hf")
+    if region == "overseas":
+        return ("hf", "modelscope")
     return ("hf", "modelscope") if _hf_reachable() else ("modelscope", "hf")
 
 

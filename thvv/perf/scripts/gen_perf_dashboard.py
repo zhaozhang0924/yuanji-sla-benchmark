@@ -530,11 +530,26 @@ border-top:1px solid #e2e8f0;text-align:center}}
 .fail-table pre{{margin:4px 0 0;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;
 border-radius:6px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;
 white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
+.toolbar{{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}}
+.copy-btn{{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;font-size:12px;
+font-weight:500;color:#1e293b;background:#fff;border:1px solid #cbd5e1;border-radius:6px;
+cursor:pointer;transition:all .15s ease}}
+.copy-btn:hover{{background:#f1f5f9;border-color:#94a3b8}}
+.copy-btn.copied{{color:#15803d;background:#f0fdf4;border-color:#86efac}}
+.copy-btn.sm{{padding:3px 9px;font-size:11px}}
+.bucket-hdr{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0 8px}}
+.bucket-hdr h3{{margin:0}}
+@media print{{.toolbar,.copy-btn{{display:none!important}}}}
 </style></head><body>
 <h1>{title}</h1>
 <p class="meta">供应商 <strong>{vendor_label}</strong>""" + (
     f" ｜ 模型 <strong>{model_hint}</strong>" if model_hint else "") +
     f""" ｜ 档位 {len(groups)} 个 ｜ 并发档 {len(all_stats)} 组</p>
+<div class="toolbar">
+  <button type="button" class="copy-btn" onclick="copyPayload('summary-md', this)">📋 一键复制结论摘要 (Markdown)</button>
+  <button type="button" class="copy-btn" onclick="copyPayload('summary-json', this)">📋 一键复制完整 JSON</button>
+  <button type="button" class="copy-btn" onclick="window.print()">🖨 打印 / 导出 PDF</button>
+</div>
 
 <h2>一、总体结论</h2>
 <div class="grid">
@@ -570,7 +585,12 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     P.append("<h2>二、并发梯度对比</h2>")
     for bucket in sorted(groups, key=bucket_tokens):
         stats = sorted(groups[bucket], key=lambda s: s["parallel"])
-        P.append(f"<h3>档位 {bucket}</h3>")
+        _tbl_id = f"tbl-bucket-{re.sub(r'[^0-9a-zA-Z_-]', '_', str(bucket))}"
+        P.append(
+            f'<div class="bucket-hdr"><h3>档位 {bucket}</h3>'
+            f'<button type="button" class="copy-btn sm" onclick="copyTableMd(\'{_tbl_id}\', \'档位 {bucket}\', this)">'
+            f'📋 复制表格 (Markdown)</button></div>'
+        )
         _sample = sla_map.get(id(stats[0])) if stats else None
         if _sample and _sample.get("mode") == "admission" and _sample.get("thresholds"):
             _b = _sample["thresholds"]
@@ -580,7 +600,7 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
                 f'TTFT P50 {_b["ttft_p50"]:.2f}s ｜ TTFT P95 {_b["ttft_p95"]:.2f}s'
                 f'（准入线 = 基准 × {admission_ratio_text()}；成功率须 100%；'
                 f'KV 命中不参与标红；不达标行标红，未达标单元格加粗）</div>')
-        P.append('<div class="table-wrap"><table><thead><tr>'
+        P.append(f'<div class="table-wrap"><table id="{_tbl_id}"><thead><tr>'
                  '<th>并发</th><th>总请求</th><th>成功</th><th>失败</th><th>成功率</th>'
                  '<th>Avg TTFT(s)</th><th>Min TTFT(s)</th><th>Max TTFT(s)</th>'
                  '<th>P50 TTFT(s)</th><th>P90 TTFT(s)</th><th>P95 TTFT(s)</th><th>P99 TTFT(s)</th>'
@@ -698,71 +718,141 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     except Exception as exc:
         print(f"[warn] HTML 收益矩阵章节跳过: {exc}", file=sys.stderr)
 
-    P.append('<div class="footer">由 THVV · TokenHub Vendor Verifier 生成</div>')
-    P.append("</body></html>")
+    sla_model = admission_model or model_hint
+    rows_out = []
+    for bucket in sorted(groups, key=bucket_tokens):
+        for s in sorted(groups[bucket], key=lambda x: x["parallel"]):
+            sla = sla_map[id(s)]
+            rows_out.append({
+                "bucket": bucket,
+                "parallel": s["parallel"],
+                "number": s["number"],
+                "vendor": s.get("vendor") or "",
+                "total_requests": s["total"],
+                "success_requests": s["total"] - s["failed"],
+                "failed_requests": s["failed"],
+                "success_rate": round(s["success_rate"], 6),
+                "qps": s.get("qps"),
+                "ttft_avg_s": s.get("ttft_mean"),
+                "ttft_p50_s": s.get("ttft_p50"),
+                "ttft_p90_s": s.get("ttft_p90"),
+                "ttft_p95_s": s.get("ttft_p95"),
+                "ttft_p99_s": s.get("ttft_p99"),
+                "ttlt_avg_s": s.get("latency_mean"),
+                "ttlt_p50_s": s.get("latency_p50"),
+                "ttlt_p90_s": s.get("latency_p90"),
+                "ttlt_p95_s": s.get("latency_p95"),
+                "rate_avg_tps": s.get("rate_mean"),
+                "rate_p5_tps": s.get("rate_p5"),
+                "rate_p50_tps": s.get("rate_p50"),
+                "itl_avg_s": s.get("itl_mean"),
+                "itl_p50_s": s.get("itl_p50"),
+                "itl_p90_s": s.get("itl_p90"),
+                "avg_prompt_tokens": s.get("prompt_tokens_mean"),
+                "avg_completion_tokens": s.get("completion_tokens_mean"),
+                "output_tps": s.get("output_tps"),
+                "output_tpm": s.get("output_tpm"),
+                "input_tpm": s.get("input_tpm"),
+                "total_tpm": s.get("tpm"),
+                "cache_hit_ratio": s.get("cache_hit_ratio"),
+                "sla_pass": bool(sla["pass"]),
+                "sla_violations": list(sla.get("violations") or []),
+                "failure_reasons": dict(s.get("_failure_reasons") or {}),
+            })
+    summary_obj: Dict[str, Any] = {
+        "title": title,
+        "model": model_hint,
+        "admission_model": sla_model,
+        "admission_model_matched": admission_model_key(sla_model) or None,
+        "admission_ratio": admission_ratio_text(),
+        "overall": {
+            "total_groups": len(all_stats),
+            "total_requests": overall_total,
+            "success_requests": overall_total - overall_fail,
+            "failed_requests": overall_fail,
+            "success_rate": round(overall_rate, 6),
+            "sla_pass": len(bad_stats) == 0 and overall_total > 0,
+            "sla_failed_groups": len(bad_stats),
+            "failure_reasons": dict(agg),
+        },
+        "results": rows_out,
+    }
+    if rev_result is not None:
+        summary_obj["revenue"] = rev_result
+
     if summary_sink is not None:
-        sla_model = admission_model or model_hint
-        rows_out = []
-        for bucket in sorted(groups, key=bucket_tokens):
-            for s in sorted(groups[bucket], key=lambda x: x["parallel"]):
-                sla = sla_map[id(s)]
-                rows_out.append({
-                    "bucket": bucket,
-                    "parallel": s["parallel"],
-                    "number": s["number"],
-                    "vendor": s.get("vendor") or "",
-                    "total_requests": s["total"],
-                    "success_requests": s["total"] - s["failed"],
-                    "failed_requests": s["failed"],
-                    "success_rate": round(s["success_rate"], 6),
-                    "qps": s.get("qps"),
-                    "ttft_avg_s": s.get("ttft_mean"),
-                    "ttft_p50_s": s.get("ttft_p50"),
-                    "ttft_p90_s": s.get("ttft_p90"),
-                    "ttft_p95_s": s.get("ttft_p95"),
-                    "ttft_p99_s": s.get("ttft_p99"),
-                    "ttlt_avg_s": s.get("latency_mean"),
-                    "ttlt_p50_s": s.get("latency_p50"),
-                    "ttlt_p90_s": s.get("latency_p90"),
-                    "ttlt_p95_s": s.get("latency_p95"),
-                    "rate_avg_tps": s.get("rate_mean"),
-                    "rate_p5_tps": s.get("rate_p5"),
-                    "rate_p50_tps": s.get("rate_p50"),
-                    "itl_avg_s": s.get("itl_mean"),
-                    "itl_p50_s": s.get("itl_p50"),
-                    "itl_p90_s": s.get("itl_p90"),
-                    "avg_prompt_tokens": s.get("prompt_tokens_mean"),
-                    "avg_completion_tokens": s.get("completion_tokens_mean"),
-                    "output_tps": s.get("output_tps"),
-                    "output_tpm": s.get("output_tpm"),
-                    "input_tpm": s.get("input_tpm"),
-                    "total_tpm": s.get("tpm"),
-                    "cache_hit_ratio": s.get("cache_hit_ratio"),
-                    "sla_pass": bool(sla["pass"]),
-                    "sla_violations": list(sla.get("violations") or []),
-                    "failure_reasons": dict(s.get("_failure_reasons") or {}),
-                })
         summary_sink.clear()
-        summary_sink.update({
-            "title": title,
-            "model": model_hint,
-            "admission_model": sla_model,
-            "admission_model_matched": admission_model_key(sla_model) or None,
-            "admission_ratio": admission_ratio_text(),
-            "overall": {
-                "total_groups": len(all_stats),
-                "total_requests": overall_total,
-                "success_requests": overall_total - overall_fail,
-                "failed_requests": overall_fail,
-                "success_rate": round(overall_rate, 6),
-                "sla_pass": len(bad_stats) == 0 and overall_total > 0,
-                "sla_failed_groups": len(bad_stats),
-                "failure_reasons": dict(agg),
-            },
-            "results": rows_out,
-        })
-        if rev_result is not None:
-            summary_sink["revenue"] = rev_result
+        summary_sink.update(summary_obj)
+
+    # 构造一键复制的 Markdown 结论摘要与内嵌 JSON（防 </script> 注入）
+    md_lines = [
+        f"## {title}",
+        f"- 供应商：{vendor_label} ｜ 模型：{model_hint or '-'} ｜ 总请求：{overall_total} ｜ 成功率：{overall_rate:.2%} ｜ SLA 达标：{'✅ 通过' if summary_obj['overall']['sla_pass'] else f'❌ {len(bad_stats)}/{len(all_stats)} 项不达标'}",
+        "",
+        "| 档位 | 并发 | 成功率 | Avg TTFT(s) | P90 TTFT(s) | Avg Rate(t/s) | Output TPS | Cache Hit | SLA |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|:---:|",
+    ]
+    for r in rows_out:
+        ch = f"{r['cache_hit_ratio'] * 100:.1f}%" if r.get("cache_hit_ratio") is not None else "-"
+        md_lines.append(
+            f"| {r['bucket']} | {r['parallel']} | {r['success_rate']:.2%} | "
+            f"{_fmt(r['ttft_avg_s'], 3)} | {_fmt(r['ttft_p90_s'], 3)} | "
+            f"{_fmt(r['rate_avg_tps'], 2)} | {_fmt(r['output_tps'], 2)} | {ch} | "
+            f"{'✅' if r['sla_pass'] else '❌'} |"
+        )
+    summary_md_safe = "\n".join(md_lines).replace("</script>", "<\\/script>")
+    summary_json_safe = json.dumps(summary_obj, ensure_ascii=False, indent=2).replace("</script>", "<\\/script>")
+
+    P.append('<div class="footer">由 THVV · TokenHub Vendor Verifier 生成</div>')
+    P.append(f'<script type="text/plain" id="summary-md">{summary_md_safe}</script>')
+    P.append(f'<script type="application/json" id="summary-json">{summary_json_safe}</script>')
+    P.append("""<script>
+function _fallbackCopy(text){
+  var ta=document.createElement('textarea');
+  ta.value=text;ta.style.position='fixed';ta.style.opacity='0';ta.style.left='-9999px';
+  document.body.appendChild(ta);ta.focus();ta.select();
+  try{document.execCommand('copy');}finally{document.body.removeChild(ta);}
+}
+function _copyText(text,btn){
+  var done=function(){
+    if(!btn)return;
+    var old=btn.getAttribute('data-orig')||btn.textContent;
+    btn.setAttribute('data-orig',old);
+    btn.classList.add('copied');btn.textContent='✓ 已复制';
+    clearTimeout(btn._t);
+    btn._t=setTimeout(function(){btn.classList.remove('copied');btn.textContent=old;},1600);
+  };
+  if(navigator.clipboard&&window.isSecureContext){
+    navigator.clipboard.writeText(text).then(done,function(){_fallbackCopy(text);done();});
+  }else{_fallbackCopy(text);done();}
+}
+function copyPayload(id,btn){
+  var el=document.getElementById(id);
+  if(!el)return;
+  _copyText(el.textContent||'',btn);
+}
+function copyTableMd(id,title,btn){
+  var tbl=document.getElementById(id);
+  if(!tbl)return;
+  var rows=[];
+  tbl.querySelectorAll('tr').forEach(function(tr){
+    var cells=[];
+    tr.querySelectorAll('th,td').forEach(function(c){cells.push((c.textContent||'').trim().replace(/\\|/g,'\\\\|'));});
+    if(cells.length)rows.push(cells);
+  });
+  if(!rows.length)return;
+  var out=['### '+title,'','| '+rows[0].join(' | ')+' |','| '+rows[0].map(function(){return '---';}).join(' | ')+' |'];
+  for(var i=1;i<rows.length;i++)out.push('| '+rows[i].join(' | ')+' |');
+  _copyText(out.join('\\n'),btn);
+}
+function copyFailDetail(btn){
+  var box=btn&&btn.closest('details');
+  if(!box)return;
+  var pres=box.querySelectorAll('pre');
+  var txt='[Request]\\n'+(pres[0]?pres[0].textContent:'')+'\\n\\n[Response]\\n'+(pres[1]?pres[1].textContent:'');
+  _copyText(txt,btn);
+}
+</script></body></html>""")
     return "\n".join(P)
 
 
@@ -963,6 +1053,7 @@ def render_failure_details(items: List[dict]) -> str:
             f'<td class="summary">{escape(it["summary"])}</td>'
             f'<td>{_fmt(it["latency"])}</td>'
             f'<td><details><summary>详情</summary><div>'
+            f'<div style="margin:6px 0"><button type="button" class="copy-btn sm" onclick="copyFailDetail(this)">📋 复制请求/响应</button></div>'
             f'<div class="k">请求 Body</div><pre>{escape(it["request"])}</pre>'
             f'<div class="k">响应 Body</div><pre>{escape(it["response"])}</pre>'
             f'<div class="k">TTFT {_fmt(it["ttft"])}s ｜ TTLT {_fmt(it["latency"])}s</div>'

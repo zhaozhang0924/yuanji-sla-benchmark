@@ -331,8 +331,25 @@ ensure_perf_deps() {
     done
     if [[ ${#missing[@]} -gt 0 ]]; then
         echo "[deps] 缺少依赖: ${missing[*]}，正在安装..."
-        python3 -m pip install -r requirements.txt -q --root-user-action=ignore || {
-            python3 -m pip install -r requirements.txt -q --force-reinstall --root-user-action=ignore || {
+        local pypi_index="${PIP_INDEX_URL:-${UV_DEFAULT_INDEX:-}}"
+        if [[ -z "$pypi_index" && -f "$KIT_DIR/scripts/net_region.py" ]]; then
+            pypi_index=$(python3 "$KIT_DIR/scripts/net_region.py" --pypi-only 2>/dev/null || true)
+        fi
+        local -a pip_idx_args=()
+        local -a uv_idx_args=()
+        if [[ -n "$pypi_index" ]]; then
+            pip_idx_args=(-i "$pypi_index")
+            uv_idx_args=(--index-url "$pypi_index")
+            echo "[deps] 使用 PyPI 镜像源: $pypi_index"
+        fi
+        if command -v uv >/dev/null 2>&1; then
+            uv pip install --python "$(command -v python3)" "${uv_idx_args[@]}" -r requirements.txt && {
+                echo "[deps] 依赖安装完成"
+                return 0
+            }
+        fi
+        python3 -m pip install "${pip_idx_args[@]}" -r requirements.txt -q --root-user-action=ignore || {
+            python3 -m pip install "${pip_idx_args[@]}" -r requirements.txt -q --force-reinstall --root-user-action=ignore || {
                 echo "[fail] 依赖安装失败，请手动执行: pip install -r requirements.txt"
                 exit 1
             }
@@ -342,34 +359,28 @@ ensure_perf_deps() {
 }
 
 # ---- 检测 tokenizer 本地缓存，未缓存则自动下载 ----
-# 用户无需手动执行 setup_tokenizer.py；首次压测时自动从 HuggingFace / ModelScope 下载
+# 用户无需手动执行 setup_tokenizer.py；首次压测时自动从 ModelScope（国内）/ HuggingFace（海外）下载
 ensure_tokenizer_cached() {
     # 可选参数 $1：指定要检查的 tokenizer；缺省为全局 $TOKENIZER
     local tok="${1:-$TOKENIZER}"
     [[ -z "$tok" ]] && return 0
-    # 先用 local_files_only=True 探测（依次检查 transformers 与 modelscope 缓存）；未命中则触发下载
-    python3 - "$tok" "$KIT_DIR/scripts/setup_tokenizer.py" <<'PY'
-import sys, os, subprocess
-tok_name = sys.argv[1]
-setup_script = sys.argv[2]
-cached = False
-for mod_name in ("transformers", "modelscope"):
-    try:
-        mod = __import__(mod_name)
-        mod.AutoTokenizer.from_pretrained(tok_name, trust_remote_code=True, local_files_only=True)
-        print(f"  [tokenizer] 已缓存: {tok_name} (via {mod_name})")
-        cached = True
-        break
-    except Exception:
-        continue
-if not cached:
-    print(f"  [tokenizer] 未缓存，开始下载 {tok_name} ...")
-    ret = subprocess.call(["python3", setup_script, tok_name], env={**os.environ, "TOKENIZER": tok_name})
-    if ret != 0:
-        print(f"  [tokenizer] 下载失败，请检查网络或手动执行: python3 {setup_script} {tok_name}", file=sys.stderr)
-        sys.exit(1)
-    print(f"  [tokenizer] 下载完成: {tok_name}")
-PY
+    python3 "$KIT_DIR/scripts/setup_tokenizer.py" "$tok" || {
+        echo "  [tokenizer] 下载失败，请检查网络或手动执行: python3 $KIT_DIR/scripts/setup_tokenizer.py $tok" >&2
+        exit 1
+    }
+}
+
+# ---- 将 tokenizer repo 名解析为已缓存的本地目录路径（避免 evalscope 运行时再去连 HuggingFace）----
+resolve_tokenizer_local_path() {
+    local tok="${1:-$TOKENIZER}"
+    [[ -z "$tok" ]] && return 0
+    local local_path=""
+    local_path=$(python3 "$KIT_DIR/scripts/setup_tokenizer.py" --print-local-path "$tok" 2>/dev/null | tail -n 1 || true)
+    if [[ -n "$local_path" && -d "$local_path" ]]; then
+        echo "$local_path"
+    else
+        echo "$tok"
+    fi
 }
 
 # ---- 检测数据集是否为未拉取的 Git LFS 指针 ----
@@ -512,6 +523,7 @@ cmd_bench() {
         echo "[info] 档位 $bucket 使用数据集构建分词器: $tok（模型分词器: $TOKENIZER）" >&2
         ensure_tokenizer_cached "$tok"
     fi
+    local tok_path; tok_path=$(resolve_tokenizer_local_path "$tok")
     local ts=$(date +%Y%m%d-%H%M)
     local out="results/perf-${bucket}-${ts}"
     mkdir -p "$out"
@@ -519,13 +531,13 @@ cmd_bench() {
     local wn; wn=$(warmup_for "$bucket")
     echo "[bench] model=$MODEL_NAME bucket=$bucket parallel=$p number=$n warmup=$wn warmup_max_tokens=$WARMUP_MAX_TOKENS"
     echo "        url=$API_URL"
-    echo "        tokenizer=$tok"
+    echo "        tokenizer=$tok (${tok_path})"
     echo "        out=$out"
     echo ""
 
     evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
-        --tokenizer-path "$tok" \
+        --tokenizer-path "$tok_path" \
         --url "$API_URL" --api-key "$API_KEY" \
         --temperature "$TEMPERATURE" \
         --headers Accept-Encoding=identity \
@@ -678,6 +690,7 @@ PY
     validate_conn || exit 1
 
     local tok="$TOKENIZER"
+    local tok_path; tok_path=$(resolve_tokenizer_local_path "$tok")
     local ts
     ts=$(date +%Y%m%d-%H%M)
     local out="results/perf-scenario-${scenario}-${ts}"
@@ -686,13 +699,13 @@ PY
     echo "[scenario:${scenario}] model=$MODEL_NAME parallel=$p number=$n C0=$init_ctx delta=$delta_tok max_turns=$max_turns max_tokens=$max_tokens warmup=$wn target_kv>=$(awk "BEGIN{printf \"%.0f%%\", $target_kv*100}")"
     echo "                     dataset=$ds"
     echo "                     url=$API_URL"
-    echo "                     tokenizer=$tok"
+    echo "                     tokenizer=$tok (${tok_path})"
     echo "                     out=$out"
     echo ""
 
     WARMUP_MAX_TOKENS="$wmtok" evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
-        --tokenizer-path "$tok" \
+        --tokenizer-path "$tok_path" \
         --url "$API_URL" --api-key "$API_KEY" \
         --temperature "$TEMPERATURE" \
         --headers Accept-Encoding=identity \
@@ -808,6 +821,7 @@ cmd_bench_swe() {
     validate_conn || exit 1
 
     local tok="$TOKENIZER"
+    local tok_path; tok_path=$(resolve_tokenizer_local_path "$tok")
     local ts
     ts=$(date +%Y%m%d-%H%M)
     local out="results/perf-swe-${ts}"
@@ -816,13 +830,13 @@ cmd_bench_swe() {
     echo "[bench-swe] model=$MODEL_NAME split=$swe_split parallel=$p number=$n max_turns=$max_turns max_tokens=$max_tokens warmup=$wn"
     echo "            dataset=$ds"
     echo "            url=$API_URL"
-    echo "            tokenizer=$tok"
+    echo "            tokenizer=$tok (${tok_path})"
     echo "            out=$out"
     echo ""
 
     WARMUP_MAX_TOKENS=0 evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
-        --tokenizer-path "$tok" \
+        --tokenizer-path "$tok_path" \
         --url "$API_URL" --api-key "$API_KEY" \
         --temperature "$TEMPERATURE" \
         --headers Accept-Encoding=identity \
@@ -1011,6 +1025,7 @@ cmd_bench_all() {
             tlog "[info] 档位 $label 使用数据集构建分词器: $tok（模型分词器: $TOKENIZER）"
             ensure_tokenizer_cached "$tok"
         fi
+        local tok_path; tok_path=$(resolve_tokenizer_local_path "$tok")
 
         local bucket_stopped=0
         for p in "${cur_conc[@]}"; do
@@ -1040,7 +1055,7 @@ cmd_bench_all() {
             fi
             "${_stdbuf_prefix[@]}" evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
-        --tokenizer-path "$tok" \
+        --tokenizer-path "$tok_path" \
         --url "$API_URL" --api-key "$API_KEY" \
         --temperature "$TEMPERATURE" \
         --headers Accept-Encoding=identity \

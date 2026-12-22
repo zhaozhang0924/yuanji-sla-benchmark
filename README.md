@@ -14,17 +14,81 @@
 
 ---
 
+## ⚡ 极速上手：一键复制发给大模型 / AI Agent
+
+> 打开仓库直接复制下方任一段发给 **Claude Code / Cursor / Codex / Antigravity / OpenClaw**，把尖括号里的地址、密钥、模型名替换后即可自动安装、准备数据集并完成压测（**国内/国产机器自动识别并走 ModelScope + 国内 PyPI 镜像**）：
+
+### A. 一键复制：多轮高缓存场景快速压测（`chat` / `code` / `agent`，KV > 90%）
+
+```text
+请使用 https://github.com/zhaozhang0924/yuanji-sla-benchmark 的标准 Skill，快速对我当前的大模型服务执行多轮高缓存（KV > 90%）场景压测（chat / code / agent 任选其一或全跑，底层参数已默认配好）：
+
+1. 拉取仓库并初始化 perf 隔离环境（不污染宿主机 SGLang/vLLM；国内机器自动走 PyPI 国内源 + ModelScope，避免 Git LFS 卡住）：
+   GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
+   bash thvv/quickstart.sh setup
+
+2. （可选）将该仓库 SKILL.md 安装到当前 Agent 的 skills 目录，后续可直接调用：
+   mkdir -p ~/.claude/skills/yuanji-sla-benchmark && cp SKILL.md ~/.claude/skills/yuanji-sla-benchmark/SKILL.md
+
+3. 一键自动生成对应场景多轮数据集并执行快速压测（默认 4 组 128-token 共享底盘 + warmup_num=8，确保 KV > 90%；若需后台运行请改用 yuanji-bench-bg start）：
+   yuanji-bench perf chat  --url "<替换为完整接口地址，如 http://127.0.0.1:18000/v1/chat/completions>" --api-key "<替换为 API_KEY，本地无鉴权填 EMPTY>" --model "<替换为模型名>"
+   yuanji-bench perf code  --url "<同上 API_URL>" --api-key "<同上 API_KEY>" --model "<同上 MODEL_NAME>"
+   yuanji-bench perf agent --url "<同上 API_URL>" --api-key "<同上 API_KEY>" --model "<同上 MODEL_NAME>"
+
+4. 压测结束后，直接读取每个场景目录 thvv/perf/results/perf-scenario-<scene>-*/ 下的 perf_summary.json 与 scenario_check.json，输出：
+   - 每个场景（chat / code / agent）的成功率、TTFT Avg/P90、Output Rate(t/s)、Output TPS；
+   - 实际 KV 缓存命中率（actual_kv_hit）及是否达标 >= 90%（kv_hit_pass）；若未达标，排查 prefix caching、多实例路由打散与 warmup_num；
+   - 附上 HTML / Excel / JSON 报告本地绝对路径。
+```
+
+### B. 一键复制：全量 SLA 矩阵压测（`1k ~ 512k`）
+
+```text
+请使用性能与质量评测工具 https://github.com/zhaozhang0924/yuanji-sla-benchmark 对当前部署的大模型服务进行标准 SLA 性能评测，并严格按以下步骤执行：
+
+1. 全量初始化独立环境、数据集与环境信息（自动识别国内/海外网络，国内自动走国内 PyPI 源 + ModelScope）：
+   GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
+   bash thvv/quickstart.sh setup --all
+
+2. 先执行 1k 冒烟测试，验证接口连通性、鉴权与流式返回正常：
+   yuanji-bench perf bench 1k 20 1 \
+     --url "<替换为完整接口地址，如 http://127.0.0.1:18000/v1/chat/completions>" \
+     --api-key "<替换为 API_KEY，本地无鉴权填 EMPTY>" \
+     --model "<替换为模型名>"
+   读取生成的 thvv/perf/results/perf-1k-*/perf_summary.json，确认 overall.success_rate == 1.0 后再进入下一步；若失败请先根据错误信息排查服务配置。
+
+3. 执行全量性能压测（后台运行用 yuanji-bench-bg start；如需按 max_model_len 裁剪档位可传 --buckets；如同时测算单机收益与保本折数可附加 --monthly-cost / --input-price / --cache-hit-price / --output-price）：
+   yuanji-bench perf bench-all \
+     --url "<同上 API_URL>" \
+     --api-key "<同上 API_KEY>" \
+     --model "<同上 MODEL_NAME>"
+
+4. 压测结束后，直接读取结构化摘要文件 thvv/perf/results/_group_*/perf_summary.json 和 thvv/perf/results/env_info.json，向我输出：
+   - 总体 SLA 验收结论（overall.sla_pass）、总请求数、总成功率、不达标项明细；
+   - 按「档位 × 并发」整理关键指标表（Success Rate / TTFT Avg & P90 / Output Rate(t/s) / Output TPS / Cache Hit Rate）；
+   - 若配置了成本参数（perf_summary.json 含 revenue 字段），同步汇总单台月租金、满载月收入、30%/50% 负载保本折数与核心利润点；
+   - 若存在高 TTFT、低前缀缓存命中率、429 限流或超时/OOM，结合当前部署参数给出具体调优建议；
+   - 附上 HTML / Excel / JSON 报告的本地绝对路径。
+```
+
+---
+
 ## 一、拿机一条命令：部署环境 + 下载全部数据集 + 采集环境信息
 
-拿到任何海外或国内机器（无论是否安装 `git-lfs`、无论宿主机是否有 SGLang/vLLM 环境），直接执行一条命令：
+拿到任何**国内/国产**或**海外**机器（无论是否安装 `git-lfs`、无论宿主机是否有 SGLang/vLLM 环境），直接执行一条命令（加上 `GIT_LFS_SKIP_SMUDGE=1` 避免 `git clone` 阶段被 GitHub LFS 阻塞）：
 
 ```bash
-git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && \
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && \
 cd yuanji-sla-benchmark && \
 bash thvv/quickstart.sh setup --all
 ```
 
-> 若只需要性能压测（不含质量评测及 `1m` 超长档），去掉 `--all` 运行 `bash thvv/quickstart.sh setup` 即可。
+> - 若只需要性能压测（不含质量评测及 `1m` 超长档），去掉 `--all` 运行 `bash thvv/quickstart.sh setup` 即可。
+> - **国内 / 国产机器自动加速**：`setup` 会自动对比 `modelscope.cn` 与 `huggingface.co` 延迟，国内机器自动切换：
+>   - **PyPI 镜像**：自动探测阿里云 / 清华 / 腾讯云最快镜像（可用 `--pypi-index` 覆盖）；
+>   - **Tokenizer、Eval 数据集、SWE-smith 语料**：默认直走 **ModelScope**，并将本地缓存绝对路径直接传给 `evalscope`，运行期零访问 HuggingFace；
+>   - **性能数据集（`1k~1m`）**：默认 4 线程并发 + 失败重试 + 国内代理回退；如已有内网对象存储或 ModelScope 数据集镜像，直接传 `--ms-dataset-repo <owner/repo>` 或 `--base-url <URL>` 即可全速直下。
+> - 也可显式强制国内模式：`REGION=cn bash thvv/quickstart.sh setup --all`（或 `--region cn`）。
 
 `setup --all` 会自动完成以下 5 件事（优先使用 `uv` 极速安装，海外机器全程约 1 分钟）：
 1. **建立独立性能压测环境（`.venv`）**：自动创建独立 Python 虚拟环境安装 `thvv/perf/requirements.txt`（`evalscope[perf]`、`transformers`、`modelscope`、`tiktoken`、`openpyxl`），**不碰宿主机或 `/opt/sglang` 环境**；同时注册全局命令 `yuanji-bench` 与 `yuanji-bench-bg`。
@@ -216,71 +280,11 @@ yuanji-bench-bg start eval bench arxivmath,gpqa_diamond \
 
 ## 三、让你的大模型 / AI Agent 在部署过程中自动调用本工具评测
 
-支持 **Claude Code、Cursor、Codex、Antigravity、OpenClaw** 或自研运维/部署 Agent。提供「一键复制快速场景压测」「全量 SLA Prompt」和「标准 Skill」三种方式：
-
-### 方式 0：一键复制直接生成 & 快速压测（`chat` / `code` / `agent` 极速版，KV > 90%）
-
-> 适合拿机后**最快跑通**多轮高缓存场景压测。把尖括号里的地址、密钥、模型名替换后整段发给大模型即可自动安装 Skill、准备环境、构建数据集并输出结论：
-
-```text
-请使用 https://github.com/zhaozhang0924/yuanji-sla-benchmark 的标准 Skill，快速对我当前的大模型服务执行多轮高缓存（KV > 90%）场景压测（chat / code / agent 任选其一或全跑，底层参数已默认配好）：
-
-1. 拉取仓库并初始化 perf 隔离环境（不污染宿主机 SGLang/vLLM；若已存在仓库请 git pull）：
-   git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
-   bash thvv/quickstart.sh setup
-
-2. （可选）将该仓库 SKILL.md 安装到当前 Agent 的 skills 目录，后续可直接调用：
-   mkdir -p ~/.claude/skills/yuanji-sla-benchmark && cp SKILL.md ~/.claude/skills/yuanji-sla-benchmark/SKILL.md
-
-3. 一键自动生成对应场景多轮数据集并执行快速压测（默认 4 组 128-token 共享底盘 + warmup_num=8，确保 KV > 90%；若需后台运行请改用 yuanji-bench-bg start）：
-   # 先选一个快速跑通，默认依次推荐 chat -> agent -> code（如需自定义规模可在场景后加 N P，例如 code 16 4）
-   yuanji-bench perf chat  --url "<替换为完整接口地址，如 http://127.0.0.1:18000/v1/chat/completions>" --api-key "<替换为 API_KEY，本地无鉴权填 EMPTY>" --model "<替换为模型名>"
-   yuanji-bench perf code  --url "<同上 API_URL>" --api-key "<同上 API_KEY>" --model "<同上 MODEL_NAME>"
-   yuanji-bench perf agent --url "<同上 API_URL>" --api-key "<同上 API_KEY>" --model "<同上 MODEL_NAME>"
-
-4. 压测结束后，直接读取每个场景目录 thvv/perf/results/perf-scenario-<scene>-*/ 下的 perf_summary.json 与 scenario_check.json，输出：
-   - 每个场景（chat / code / agent）的成功率、TTFT Avg/P90、Output Rate(t/s)、Output TPS；
-   - 实际 KV 缓存命中率（actual_kv_hit）及是否达标 >= 90%（kv_hit_pass）；若未达标，排查 prefix caching、多实例路由打散与 warmup_num；
-   - 附上 HTML / Excel / JSON 报告本地绝对路径。
-```
-
-### 方式 1：直接复制这段 Prompt 发给你的大模型（开箱即用）
-
-> 把尖括号里的地址、密钥、模型名替换成你的实际服务即可：
-
-```text
-请使用性能与质量评测工具 https://github.com/zhaozhang0924/yuanji-sla-benchmark 对当前部署的大模型服务进行标准 SLA 性能评测，并严格按以下步骤执行：
-
-1. 全量初始化独立环境、数据集与环境信息（若当前目录尚无该仓库先 git clone；会自动建隔离虚拟环境，不污染宿主机 SGLang/vLLM）：
-   git clone https://github.com/zhaozhang0924/yuanji-sla-benchmark.git && cd yuanji-sla-benchmark
-   bash thvv/quickstart.sh setup --all
-
-2. 先执行 1k 冒烟测试，验证接口连通性、鉴权与流式返回正常：
-   yuanji-bench perf bench 1k 20 1 \
-     --url "<替换为完整接口地址，如 http://127.0.0.1:18000/v1/chat/completions>" \
-     --api-key "<替换为 API_KEY，本地无鉴权填 EMPTY>" \
-     --model "<替换为模型名>"
-   读取生成的 thvv/perf/results/perf-1k-*/perf_summary.json，确认 overall.success_rate == 1.0 后再进入下一步；若失败请先根据错误信息排查服务配置。
-
-3. 执行全量性能压测（后台运行用 yuanji-bench-bg start；如需按 max_model_len 裁剪档位可传 --buckets；如同时测算单机收益与保本折数可附加 --monthly-cost / --input-price / --cache-hit-price / --output-price）：
-   yuanji-bench perf bench-all \
-     --url "<同上 API_URL>" \
-     --api-key "<同上 API_KEY>" \
-     --model "<同上 MODEL_NAME>"
-
-4. 压测结束后，直接读取结构化摘要文件 thvv/perf/results/_group_*/perf_summary.json 和 thvv/perf/results/env_info.json，向我输出：
-   - 总体 SLA 验收结论（overall.sla_pass）、总请求数、总成功率、不达标项明细；
-   - 按「档位 × 并发」整理关键指标表（Success Rate / TTFT Avg & P90 / Output Rate(t/s) / Output TPS / Cache Hit Rate）；
-   - 若配置了成本参数（perf_summary.json 含 revenue 字段），同步汇总单台月租金、满载月收入、30%/50% 负载保本折数与核心利润点；
-   - 若存在高 TTFT、低前缀缓存命中率、429 限流或超时/OOM，结合当前部署参数（prefix caching、chunked prefill、max-num-seqs、TP/DP 并行度）给出具体调优建议；
-   - 附上 HTML / Excel / JSON 报告的本地绝对路径。
-```
-
-### 方式 2：作为标准 Agent Skill 接入
-
-仓库根目录已提供标准格式的 [`SKILL.md`](./SKILL.md)（包含完整 CLI 流程、`yuanji-bench-bg` 后台管理、`uninstall` 清理及 `perf_summary.json` Schema）：
-- 在 Claude Code / Cursor / Antigravity / Codex 中直接引用 `@SKILL.md`，或复制到 Agent 的 skills 目录；
-- 每次压测结束自动产出 **`perf_summary.json`**，大模型无需解析 HTML/Excel 即可直接读取全部 SLA 指标与失败原因分布，完成「部署 → 压测 → 读指标 → 调参 → 复测」闭环。
+支持 **Claude Code、Cursor、Codex、Antigravity、OpenClaw** 或自研运维/部署 Agent：
+- **直接复制开箱即用 Prompt**：已置顶到文首 [⚡ 极速上手：一键复制发给大模型 / AI Agent](#-极速上手一键复制发给大模型--ai-agent)（含「快速场景压测」与「全量 SLA 矩阵」两套 Prompt）。
+- **作为标准 Agent Skill 接入**：仓库根目录已提供标准格式的 [`SKILL.md`](./SKILL.md)（包含完整 CLI 流程、`yuanji-bench-bg` 后台管理、`uninstall` 清理及 `perf_summary.json` Schema）：
+  - 在 Claude Code / Cursor / Antigravity / Codex 中直接引用 `@SKILL.md`，或复制到 Agent 的 skills 目录；
+  - 每次压测结束自动产出 **`perf_summary.json`**，大模型无需解析 HTML/Excel 即可直接读取全部 SLA 指标与失败原因分布，完成「部署 → 压测 → 读指标 → 调参 → 复测」闭环。
 
 ---
 
@@ -311,7 +315,7 @@ yuanji-bench uninstall --remove-repo
 | 产物 | 用途 | 内容说明 |
 |---|---|---|
 | `perf_summary.json` | **Agent / CI 程序读取** | 结构化 JSON：总体成功率、SLA 结论、各档位×并发 TTFT/TTLT/Rate/ITL/TPS/TPM/缓存命中率、SLA 违规项与失败分类 |
-| `性能测试报告.html` | **人类阅读版** | 单文件离线可开：总体结论 + SLA 标红 + 37 列并发梯度对比矩阵 + 失败分析 + 逐条失败请求明细（配置成本参数时自动附带收益矩阵章节） |
+| `性能测试报告.html` | **人类阅读版** | 单文件离线可开：总体结论 + **一键复制摘要/JSON/表格按钮** + SLA 标红 + 37 列并发梯度对比矩阵 + 失败分析 + 逐条失败请求明细（配置成本参数时自动附带收益矩阵章节） |
 | `性能测试报告[-供应商].xlsx` | **交付归档版** | 指标交付表 + SLA 判定标准 Sheet（配置成本参数时自动追加带联动公式的 `收益参数`、`收益矩阵`、`收益明细` 三张表） |
 | `env_info.json` | **环境快照** | `thvv/perf/results/env_info.json`：OS / CPU / 内存 / 磁盘 / GPU / 网络区域 / perf & eval 环境与数据集状态 |
 
@@ -369,5 +373,5 @@ yuanji-bench perf report \
 
 - **为什么同时装性能压测和质量评测不会依赖冲突？**
   `setup --all` 自动创建两套独立隔离虚拟环境：性能压测走 `.venv`（`evalscope[perf]` 最新版），质量评测走 `.venv-eval`（固定 `evalscope==1.9.0`），既互不干扰也不污染宿主机 SGLang / vLLM。
-- **海外机器 vs 国内机器网络适配**：`setup` 自动探测 `huggingface.co` 与 `modelscope.cn`；海外优先直连 HuggingFace，遇到受限数据集自动回退 ModelScope；国内可显式设 `REGION=cn` 或 `HF_ENDPOINT=https://hf-mirror.com`。
+- **海外机器 vs 国内/国产机器网络适配**：`setup` 通过 `net_region.py` 自动并发测速 `modelscope.cn` 与 `huggingface.co`：国内环境自动切阿里云/清华/腾讯云 PyPI 镜像，Tokenizer、Eval 数据集与 SWE-smith 默认直走 **ModelScope**（并向 `evalscope` 传递本地缓存目录路径），性能数据集支持 `--ms-dataset-repo` / `--base-url` 与 4 线程并发下载；也可通过 `REGION=cn` / `--region cn` 显式指定。
 - **凭据安全**：不要把真实 `API_KEY` 写入代码或提交到仓库；`configs/.env`、`results/`、`.venv*` 均已由 `.gitignore` 排除，报告生成时也会自动脱敏密钥字段。

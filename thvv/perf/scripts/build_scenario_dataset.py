@@ -60,12 +60,28 @@ def is_lfs_pointer(path: str) -> bool:
 
 def make_token_counter(tokenizer_name: str, is_zh: bool) -> Tuple[Callable[[str], int], str]:
     if tokenizer_name:
+        # 优先解析本地缓存（含 ModelScope 与 HF 缓存），避免国内机器再次直连 HuggingFace
+        local_dir = None
         try:
-            from transformers import AutoTokenizer  # type: ignore
-            tk = AutoTokenizer.from_pretrained(tokenizer_name, trust_remote_code=True)
-            return (lambda s: len(tk.encode(s, add_special_tokens=False))), f"hf:{tokenizer_name}"
+            from setup_tokenizer import find_cached_tokenizer_dir, resolve_local_tokenizer_dir  # type: ignore
+
+            local_dir = find_cached_tokenizer_dir(tokenizer_name) or resolve_local_tokenizer_dir(tokenizer_name, quiet=True)
         except Exception:
-            pass
+            local_dir = None
+
+        target = local_dir or tokenizer_name
+        for mod_name in ("transformers", "modelscope"):
+            try:
+                mod = __import__(mod_name)
+                tk = mod.AutoTokenizer.from_pretrained(
+                    target,
+                    trust_remote_code=True,
+                    local_files_only=bool(local_dir),
+                )
+                src_tag = "local" if local_dir else mod_name
+                return (lambda s: len(tk.encode(s, add_special_tokens=False))), f"{src_tag}:{tokenizer_name}"
+            except Exception:
+                continue
     # 无 transformers/tokenizer 时的校准粗估（中文 ~1.6 chars/tok，英文代码 ~3.6 chars/tok）
     ratio = 1.6 if is_zh else 3.6
     return (lambda s: max(1, int(round(len(s) / ratio))) if s else 0), f"approx:{ratio}chars/tok"

@@ -154,7 +154,7 @@ def _collect_network(skip: bool) -> Dict[str, Any]:
 
     return {
         "detected_region": region,
-        "recommended_tokenizer_source": "hf" if (region == "overseas" or hf_ok) else "modelscope",
+        "recommended_tokenizer_source": "modelscope" if region == "cn" else ("hf" if hf_ok else "modelscope"),
         "hf_endpoint": hf_url,
         "probes": probes,
     }

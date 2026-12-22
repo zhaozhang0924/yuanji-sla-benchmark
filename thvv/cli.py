@@ -188,9 +188,11 @@ def _help() -> int:
 用法: python3 thvv/cli.py <command> [args...]
 
 核心流程（拿机直接命令行开跑，无需 Docker）:
-  1. setup     一键初始化（自动建独立隔离 venv + 注册全局命令 + 下数据集 + 采环境信息）
+  1. setup     一键初始化（自动识别国内/海外网络 + 独立隔离 venv + 全局命令 + 数据集 + 环境信息）
                yuanji-bench setup --all              # 全量：perf(1k~1m) + 独立 eval 环境与质量数据集
                yuanji-bench setup                    # 仅 perf（1k~512k + 分词器 + 环境信息）
+               yuanji-bench setup --region cn        # 强制国内模式（阿里云/清华 PyPI + ModelScope 优先）
+               yuanji-bench setup --ms-dataset-repo <owner/repo>  # 指定 ModelScope 性能数据集镜像
                yuanji-bench setup --buckets "1k 9k"  # 仅拉取指定性能档位
 
   2. perf      一键性能压测（前台直接跑，或用 yuanji-bench-bg start 后台持久化跑）

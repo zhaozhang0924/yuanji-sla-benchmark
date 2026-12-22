@@ -59,13 +59,24 @@ PROVIDER="${PROVIDER:-unknown}"
 
 # ---- 检测并安装缺失依赖 ----
 do_pip_install() {
-    if command -v uv >/dev/null 2>&1; then
-        uv pip install --python "$(command -v python3)" -r requirements.txt && return 0
-    elif [[ -x /opt/instance-tools/bin/uv ]]; then
-        /opt/instance-tools/bin/uv pip install --python "$(command -v python3)" -r requirements.txt && return 0
+    local pypi_index="${PIP_INDEX_URL:-${UV_DEFAULT_INDEX:-}}"
+    if [[ -z "$pypi_index" && -f "$ROOT_DIR/perf/scripts/net_region.py" ]]; then
+        pypi_index=$(python3 "$ROOT_DIR/perf/scripts/net_region.py" --pypi-only 2>/dev/null || true)
     fi
-    python3 -m pip install -r requirements.txt -q --root-user-action=ignore --no-cache-dir || {
-        python3 -m pip install -r requirements.txt -q --force-reinstall --root-user-action=ignore --no-cache-dir || {
+    local -a uv_idx_args=()
+    local -a pip_idx_args=()
+    if [[ -n "$pypi_index" ]]; then
+        uv_idx_args=(--index-url "$pypi_index")
+        pip_idx_args=(-i "$pypi_index")
+        echo "[deps] 使用 PyPI 镜像源: $pypi_index"
+    fi
+    if command -v uv >/dev/null 2>&1; then
+        uv pip install --python "$(command -v python3)" "${uv_idx_args[@]}" -r requirements.txt && return 0
+    elif [[ -x /opt/instance-tools/bin/uv ]]; then
+        /opt/instance-tools/bin/uv pip install --python "$(command -v python3)" "${uv_idx_args[@]}" -r requirements.txt && return 0
+    fi
+    python3 -m pip install "${pip_idx_args[@]}" -r requirements.txt -q --root-user-action=ignore || {
+        python3 -m pip install "${pip_idx_args[@]}" -r requirements.txt -q --force-reinstall --root-user-action=ignore || {
             echo "[fail] 依赖安装失败，请手动执行: pip install -r requirements.txt"
             return 1
         }

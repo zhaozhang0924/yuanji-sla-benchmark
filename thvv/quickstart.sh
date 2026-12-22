@@ -202,6 +202,45 @@ load_env_non_clobber() {
     done < "$f"
 }
 
+# ---- 自动识别国内/海外网络并配置 PyPI 与 ModelScope 镜像 ----
+configure_network_mirrors() {
+    local base_py
+    base_py=$(find_base_python)
+    local helper="$KIT_DIR/perf/scripts/net_region.py"
+    if [[ -z "$base_py" || ! -f "$helper" ]]; then
+        return 0
+    fi
+
+    local DETECTED_REGION="" DETECTED_PYPI_INDEX="" DETECTED_HUB=""
+    local probe_out=""
+    probe_out=$("$base_py" "$helper" --shell 2>/dev/null || true)
+    if [[ -n "$probe_out" ]]; then
+        eval "$probe_out"
+    fi
+
+    if [[ -z "${REGION:-}" && -n "$DETECTED_REGION" ]]; then
+        export REGION="$DETECTED_REGION"
+    fi
+
+    local effective_pypi="${PIP_INDEX_URL:-${UV_DEFAULT_INDEX:-$DETECTED_PYPI_INDEX}}"
+    if [[ -n "$effective_pypi" ]]; then
+        export PIP_INDEX_URL="$effective_pypi"
+        export UV_DEFAULT_INDEX="$effective_pypi"
+    fi
+
+    if [[ "${REGION:-}" == "cn" ]]; then
+        export TOKENIZER_SOURCE="${TOKENIZER_SOURCE:-modelscope}"
+        export EVAL_DATASET_HUB="${EVAL_DATASET_HUB:-modelscope}"
+        export SWE_SOURCE="${SWE_SOURCE:-modelscope}"
+        echo -e "  ${GREEN}✓ 网络识别: 国内 (cn) → PyPI: ${effective_pypi:-默认} ｜ 模型/数据集优先: ModelScope${NC}"
+    elif [[ "${REGION:-}" == "overseas" ]]; then
+        export TOKENIZER_SOURCE="${TOKENIZER_SOURCE:-hf}"
+        export EVAL_DATASET_HUB="${EVAL_DATASET_HUB:-hf}"
+        export SWE_SOURCE="${SWE_SOURCE:-hf}"
+        echo -e "  ${GREEN}✓ 网络识别: 海外 (overseas) → PyPI: ${effective_pypi:-官方源} ｜ 模型/数据集优先: HuggingFace (失败回退 ModelScope)${NC}"
+    fi
+}
+
 # ---- 检测并安装指定 Python 环境缺失的依赖 ----
 ensure_requirements_for_python() {
     local py_bin="$1"
@@ -302,13 +341,29 @@ PY
     echo -e "  ${YELLOW}→ $label 缺少/版本不符 ${#missing[@]} 个依赖，正在安装到 ${py_bin}...${NC}"
     local uv_bin
     uv_bin=$(find_uv)
+    local pypi_index="${PIP_INDEX_URL:-${UV_DEFAULT_INDEX:-}}"
+    local -a uv_idx_args=()
+    local -a pip_idx_args=()
+    if [[ -n "$pypi_index" ]]; then
+        uv_idx_args=(--index-url "$pypi_index")
+        pip_idx_args=(-i "$pypi_index")
+        echo -e "    使用 PyPI 镜像源: ${pypi_index}"
+    fi
     if [[ -n "$uv_bin" ]]; then
-        "$uv_bin" pip install --python "$py_bin" -r "$req_file" || {
-            echo -e "  ${RED}✗ $label 依赖安装失败（uv pip）${NC}" >&2
-            return 1
+        "$uv_bin" pip install --python "$py_bin" "${uv_idx_args[@]}" -r "$req_file" || {
+            echo -e "  ${YELLOW}⚠ uv pip 安装失败，尝试回退 python -m pip...${NC}" >&2
+            if "$py_bin" -m pip --version &>/dev/null; then
+                "$py_bin" -m pip install "${pip_idx_args[@]}" -r "$req_file" -q --root-user-action=ignore || {
+                    echo -e "  ${RED}✗ $label 依赖安装失败${NC}" >&2
+                    return 1
+                }
+            else
+                echo -e "  ${RED}✗ $label 依赖安装失败（uv pip）${NC}" >&2
+                return 1
+            fi
         }
     elif "$py_bin" -m pip --version &>/dev/null; then
-        "$py_bin" -m pip install -r "$req_file" -q --root-user-action=ignore || {
+        "$py_bin" -m pip install "${pip_idx_args[@]}" -r "$req_file" -q --root-user-action=ignore || {
             echo -e "  ${RED}✗ $label 依赖安装失败${NC}" >&2
             return 1
         }
@@ -337,6 +392,9 @@ cmd_setup() {
     local buckets_arg=""
     local eval_datasets_arg=""
     local base_url_arg=""
+    local ms_dataset_repo_arg=""
+    local region_arg=""
+    local pypi_index_arg=""
     local env_out="$KIT_DIR/perf/results/env_info.json"
 
     while [[ $# -gt 0 ]]; do
@@ -346,14 +404,17 @@ cmd_setup() {
                 with_eval=1
                 shift
                 ;;
-            --with-eval)      with_eval=1; shift ;;
-            --skip-datasets)  skip_datasets=1; shift ;;
-            --skip-tokenizer) skip_tokenizer=1; shift ;;
-            --no-global-bin)  skip_shims=1; shift ;;
-            --buckets)        buckets_arg="${2:-}"; shift 2 ;;
-            --eval-datasets)  eval_datasets_arg="${2:-}"; with_eval=1; shift 2 ;;
-            --base-url)       base_url_arg="${2:-}"; shift 2 ;;
-            --env-out)        env_out="${2:-}"; shift 2 ;;
+            --with-eval)        with_eval=1; shift ;;
+            --skip-datasets)    skip_datasets=1; shift ;;
+            --skip-tokenizer)   skip_tokenizer=1; shift ;;
+            --no-global-bin)    skip_shims=1; shift ;;
+            --buckets)          buckets_arg="${2:-}"; shift 2 ;;
+            --eval-datasets)    eval_datasets_arg="${2:-}"; with_eval=1; shift 2 ;;
+            --base-url)         base_url_arg="${2:-}"; shift 2 ;;
+            --ms-dataset-repo)  ms_dataset_repo_arg="${2:-}"; shift 2 ;;
+            --region)           region_arg="${2:-}"; shift 2 ;;
+            --pypi-index)       pypi_index_arg="${2:-}"; shift 2 ;;
+            --env-out)          env_out="${2:-}"; shift 2 ;;
             -h|--help)
                 echo "用法: bash quickstart.sh setup [options]"
                 echo ""
@@ -361,8 +422,11 @@ cmd_setup() {
                 echo "  --all                     全量初始化：隔离 perf + 隔离 eval 环境（evalscope==1.9.0）+"
                 echo "                            全局命令(yuanji-bench/yuanji-bench-bg) + 性能 1k~1m 全 9 档 + 质量评测核心数据集"
                 echo "  --with-eval               安装独立 eval 环境并预下载核心质量评测数据集（perf 仍默认 1k~512k）"
+                echo "  --region cn|overseas      显式指定网络区域（缺省自动对比 ModelScope 与 HuggingFace 延迟，国内自动切 PyPI 国内镜像 + ModelScope 优先）"
+                echo "  --pypi-index URL          指定 PyPI 镜像源（如 https://mirrors.aliyun.com/pypi/simple/）"
                 echo "  --buckets \"1k 9k\"         仅下载指定档位性能压测数据集"
                 echo "  --eval-datasets \"a,b\"     仅预下载指定质量评测数据集（自动开启 --with-eval）"
+                echo "  --ms-dataset-repo REPO    从指定 ModelScope 数据集仓库下载性能压测数据集（国内推荐）"
                 echo "  --base-url URL            从自定义镜像基地址下载性能压测数据集"
                 echo "  --skip-datasets           跳过全部数据集下载"
                 echo "  --skip-tokenizer          跳过 tokenizer 预下载"
@@ -378,6 +442,12 @@ cmd_setup() {
     done
 
     load_env_non_clobber configs/.env
+    [[ -n "$region_arg" ]] && export REGION="$region_arg"
+    if [[ -n "$pypi_index_arg" ]]; then
+        export PIP_INDEX_URL="$pypi_index_arg"
+        export UV_DEFAULT_INDEX="$pypi_index_arg"
+    fi
+    [[ -n "$ms_dataset_repo_arg" ]] && export DATASET_MS_REPO="$ms_dataset_repo_arg"
 
     local total_steps=4
     [[ "$with_eval" -eq 1 ]] && total_steps=5
@@ -390,6 +460,7 @@ cmd_setup() {
         echo -e "${BLUE}  Yuanji SLA Benchmark — 一键环境初始化与数据集下载${NC}"
     fi
     echo -e "${BLUE}============================================================${NC}"
+    configure_network_mirrors
 
     step=$((step + 1))
     echo -e "\n${BLUE}[${step}/${total_steps}] 初始化独立性能压测（perf）环境与依赖...${NC}"
@@ -422,6 +493,9 @@ cmd_setup() {
         fi
         if [[ -n "$base_url_arg" ]]; then
             fetch_cmd+=(--base-url "$base_url_arg")
+        fi
+        if [[ -n "${DATASET_MS_REPO:-}" ]]; then
+            fetch_cmd+=(--ms-repo "$DATASET_MS_REPO")
         fi
         "${fetch_cmd[@]}"
 
@@ -686,6 +760,8 @@ cmd_check() {
 # ---- 安装依赖（perf + 独立 eval）----
 cmd_install() {
     echo -e "${BLUE}=== 安装依赖（perf + 独立 eval）===${NC}"
+    load_env_non_clobber configs/.env
+    configure_network_mirrors
 
     local perf_py eval_py
     echo -e "${BLUE}[1/2] 性能压测依赖（独立隔离 .venv）...${NC}"
