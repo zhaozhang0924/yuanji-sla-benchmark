@@ -582,6 +582,297 @@ cmd_bench() {
     echo "[report] 📋 摘要(JSON): $out/perf_summary.json"
 }
 
+cmd_scenarios() {
+    python3 - "$KIT_DIR/scenarios.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print(f"默认 KV 缓存利用率目标: >= {data.get('default_target_kv_hit', 0.90) * 100:.0f}%\n")
+print(f"{'场景':<8} {'底盘C0':>8} {'单轮Δ':>7} {'max_tok':>8} {'轮数':>5} {'默认N/P':>9} {'预热KV%':>9} {'冷启KV%':>9}  说明")
+print("-" * 100)
+for name, c in data["scenarios"].items():
+    print(
+        f"{name:<8} {c['init_ctx_tokens']:>8,} {c['delta_tokens']:>7,} "
+        f"{c['max_tokens']:>8,} {c['max_turns']:>5} "
+        f"{str(c['default_number'])+'/'+str(c['default_parallel']):>9} "
+        f"{c['estimated_kv_warm']*100:>8.2f}% {c['estimated_kv_cold']*100:>8.2f}%  {c['label']}"
+    )
+PY
+}
+
+cmd_bench_scenario() {
+    local scenario="${1:-}"
+    if [[ -z "$scenario" ]]; then
+        echo "[fail] 请指定场景: chat | code | agent" >&2
+        cmd_scenarios >&2
+        exit 1
+    fi
+    shift || true
+    if [[ ! "$scenario" =~ ^(chat|code|agent)$ ]]; then
+        echo "[fail] 不支持的场景: $scenario（仅支持 chat / code / agent）" >&2
+        exit 1
+    fi
+
+    # 从 scenarios.json 读取单场景默认参数（CLI / 环境变量优先覆盖）
+    local cfg_json
+    cfg_json=$(python3 - "$KIT_DIR/scenarios.json" "$scenario" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))["scenarios"][sys.argv[2]]
+for k in (
+    "default_number", "default_parallel", "init_ctx_tokens", "delta_tokens",
+    "max_tokens", "max_turns", "warmup_num", "warmup_max_tokens",
+    "max_prompt_len", "target_kv_hit", "connect_timeout", "read_timeout",
+):
+    print(f"{k}={d[k]}")
+PY
+    )
+    local _def_n _def_p _def_c0 _def_delta _def_mtok _def_mturns _def_wn _def_wmtok _def_mprompt _def_kv _def_ct _def_rt
+    while IFS='=' read -r k v; do
+        case "$k" in
+            default_number)    _def_n="$v" ;;
+            default_parallel)  _def_p="$v" ;;
+            init_ctx_tokens)   _def_c0="$v" ;;
+            delta_tokens)      _def_delta="$v" ;;
+            max_tokens)        _def_mtok="$v" ;;
+            max_turns)         _def_mturns="$v" ;;
+            warmup_num)        _def_wn="$v" ;;
+            warmup_max_tokens) _def_wmtok="$v" ;;
+            max_prompt_len)    _def_mprompt="$v" ;;
+            target_kv_hit)     _def_kv="$v" ;;
+            connect_timeout)   _def_ct="$v" ;;
+            read_timeout)      _def_rt="$v" ;;
+        esac
+    done <<< "$cfg_json"
+
+    local n="${1:-$_def_n}"
+    local p="${2:-$_def_p}"
+    local init_ctx="${INIT_CTX:-$_def_c0}"
+    local delta_tok="${DELTA_TOKENS:-$_def_delta}"
+    local max_tokens="${MAX_TOKENS:-$_def_mtok}"
+    local max_turns="${MAX_TURNS:-$_def_mturns}"
+    local max_prompt_len="${MAX_PROMPT_LEN:-$_def_mprompt}"
+    local wn="${WARMUP_NUM:-$_def_wn}"
+    local wmtok="${WARMUP_MAX_TOKENS:-$_def_wmtok}"
+    local target_kv="${TARGET_KV:-$_def_kv}"
+    local ds="${SWE_DATASET_PATH:-datasets_scenario/${scenario}.jsonl}"
+
+    ensure_perf_deps
+    auto_detect_tokenizer
+    ensure_tokenizer_cached
+
+    if [[ ! -f "$ds" ]] || is_lfs_pointer "$ds"; then
+        echo "[datasets] 场景 [${scenario}] 数据集未就绪: $ds，自动构建..." >&2
+        local -a _tok_arg=()
+        [[ -n "${TOKENIZER:-}" ]] && _tok_arg=(--tokenizer "$TOKENIZER")
+        python3 "$KIT_DIR/scripts/build_scenario_dataset.py" \
+            --scenario "$scenario" --count "$n" \
+            --init-ctx "$init_ctx" --delta-tokens "$delta_tok" \
+            --max-turns "$max_turns" --max-tokens "$max_tokens" \
+            --auto-fetch \
+            ${_tok_arg[@]+"${_tok_arg[@]}"} \
+            --out-dir "$(dirname "$ds")"
+    fi
+    if [[ ! -f "$ds" ]]; then
+        echo "[fail] 场景数据集准备失败: $ds" >&2
+        exit 1
+    fi
+    validate_conn || exit 1
+
+    local tok="$TOKENIZER"
+    local ts
+    ts=$(date +%Y%m%d-%H%M)
+    local out="results/perf-scenario-${scenario}-${ts}"
+    mkdir -p "$out"
+
+    echo "[scenario:${scenario}] model=$MODEL_NAME parallel=$p number=$n C0=$init_ctx delta=$delta_tok max_turns=$max_turns max_tokens=$max_tokens warmup=$wn target_kv>=$(awk "BEGIN{printf \"%.0f%%\", $target_kv*100}")"
+    echo "                     dataset=$ds"
+    echo "                     url=$API_URL"
+    echo "                     tokenizer=$tok"
+    echo "                     out=$out"
+    echo ""
+
+    WARMUP_MAX_TOKENS="$wmtok" evalscope perf \
+        --model "$MODEL_NAME" --api "$PROTOCOL" \
+        --tokenizer-path "$tok" \
+        --url "$API_URL" --api-key "$API_KEY" \
+        --temperature "$TEMPERATURE" \
+        --headers Accept-Encoding=identity \
+        --parallel "$p" --number "$n" \
+        --dataset custom_multi_turn \
+        --dataset-path "$ds" \
+        --min-prompt-length 0 --max-prompt-length "$max_prompt_len" \
+        --max-tokens "$max_tokens" --multi-turn --max-turns "$max_turns" \
+        --warmup-num "$wn" \
+        --connect-timeout "$_def_ct" --read-timeout "$_def_rt" --db-commit-interval 5 \
+        --outputs-dir "$out" --no-timestamp --no-test-connection \
+        2>&1 | tee "$out/run.log"
+
+    echo ""
+    echo "[done] 结果目录: $KIT_DIR/$out"
+
+    echo "[report] 重算缓存命中率..."
+    python3 scripts/patch_cache_metrics.py --results-dir results \
+        --filter "perf-scenario-${scenario}-${ts}" \
+        --write-back \
+        --out "$out/缓存命中率.csv" \
+        2>&1 | tail -5 || echo "[warn] 命中率重算失败，可手动运行: python3 scripts/patch_cache_metrics.py --write-back"
+
+    # KV 缓存利用率达标核验（默认 >= 90%）
+    python3 - "$out/缓存命中率.csv" "$target_kv" "$scenario" "$out/scenario_check.json" <<'PY' || true
+import csv, json, os, sys
+csv_path, target_s, scenario, out_json = sys.argv[1:5]
+target = float(target_s)
+hit = None
+source = "unknown"
+if os.path.isfile(csv_path):
+    with open(csv_path, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if rows:
+        try:
+            raw = float(rows[0].get("hit_ratio", 0))
+            hit = raw / 100.0 if raw > 1.0 else raw
+            source = rows[0].get("source", "")
+        except Exception:
+            hit = None
+passed = (hit is not None and hit >= target)
+rec = {
+    "scenario": scenario,
+    "target_kv_hit": target,
+    "actual_kv_hit": round(hit, 4) if hit is not None else None,
+    "kv_hit_pass": passed,
+    "source": source,
+}
+with open(out_json, "w", encoding="utf-8") as f:
+    json.dump(rec, f, ensure_ascii=False, indent=2)
+if hit is None:
+    print(f"[kv-check] ⚠️ 未采集到 cached_tokens（请确认网关是否返回 usage.prompt_tokens_details.cached_tokens）")
+elif passed:
+    print(f"[kv-check] ✅ 场景 [{scenario}] KV 缓存利用率 {hit*100:.2f}% >= 目标 {target*100:.1f}% (达标)")
+else:
+    print(f"[kv-check] ⚠️ 场景 [{scenario}] KV 缓存利用率 {hit*100:.2f}% < 目标 {target*100:.1f}% (未达标)")
+    print("           排查建议: ① 确认服务端已开启 Prefix Caching / RadixAttention；② 确认多实例网关未打散同会话路由；③ 适当增大 warmup_num 或 max_turns。")
+PY
+
+    echo "[report] 生成性能测试报告 ..."
+    python3 scripts/gen_perf_dashboard.py \
+        --run-dir "$out" \
+        --title "${MODEL_NAME} 场景压测报告 [${scenario}] (KV目标>=$(awk "BEGIN{printf \"%.0f%%\", $target_kv*100}"))" \
+        --model "$MODEL_NAME" \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
+        --out "$out/性能测试报告.html" \
+        --summary-json "$out/perf_summary.json" \
+        2>&1 | tail -5 || echo "[warn] 报告生成失败，可手动运行: python3 scripts/gen_perf_dashboard.py --run-dir $out"
+    local xlsx_name
+    xlsx_name=$(perf_report_xlsx_name)
+    echo "[report] 生成 Excel 指标报告 ..."
+    python3 scripts/gen_report_from_db.py --results-dir results \
+        --filter "perf-scenario-${scenario}-${ts}" \
+        ${MODEL_NAME:+--model "$MODEL_NAME"} \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
+        ${CLIENT:+--client "$CLIENT"} \
+        ${API_URL:+--api-url "$API_URL"} \
+        --no-tpm-html \
+        --out "$out/$xlsx_name" \
+        2>&1 | tail -3 || echo "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results --filter perf-scenario-${scenario}-${ts}"
+    echo "[report] 📄 报告(HTML): $out/性能测试报告.html"
+    echo "[report] 📊 报告(Excel): $out/$xlsx_name"
+    echo "[report] 📋 摘要(JSON): $out/perf_summary.json"
+    echo "[report] 🎯 KV核验: $out/scenario_check.json"
+}
+
+cmd_bench_swe() {
+    ensure_perf_deps
+    auto_detect_tokenizer
+    ensure_tokenizer_cached
+    local n="${1:-20}"
+    local p="${2:-4}"
+    local swe_split="${SWE_SPLIT:-xml}"
+    local max_turns="${MAX_TURNS:-10}"
+    local max_tokens="${MAX_TOKENS:-1024}"
+    local max_prompt_len="${MAX_PROMPT_LEN:-128000}"
+    local swe_count="${SWE_COUNT:-200}"
+    local wn="${SWE_WARMUP_NUM:-0}"
+    local ds="${SWE_DATASET_PATH:-datasets_swe/swe_smith_${swe_split}.jsonl}"
+
+    if [[ ! -f "$ds" ]] || is_lfs_pointer "$ds"; then
+        echo "[datasets] SWE-smith 多轮数据集未就绪: $ds，开始拉取 (split=$swe_split, count=$swe_count)..." >&2
+        python3 "$KIT_DIR/scripts/fetch_swe_smith.py" \
+            --split "$swe_split" --count "$swe_count" --max-turns "$max_turns" \
+            --out-dir "$(dirname "$ds")" --out-file "$(basename "$ds")"
+    fi
+    if [[ ! -f "$ds" ]]; then
+        echo "[fail] SWE-smith 数据集准备失败: $ds" >&2
+        exit 1
+    fi
+    validate_conn || exit 1
+
+    local tok="$TOKENIZER"
+    local ts
+    ts=$(date +%Y%m%d-%H%M)
+    local out="results/perf-swe-${ts}"
+    mkdir -p "$out"
+
+    echo "[bench-swe] model=$MODEL_NAME split=$swe_split parallel=$p number=$n max_turns=$max_turns max_tokens=$max_tokens warmup=$wn"
+    echo "            dataset=$ds"
+    echo "            url=$API_URL"
+    echo "            tokenizer=$tok"
+    echo "            out=$out"
+    echo ""
+
+    WARMUP_MAX_TOKENS=0 evalscope perf \
+        --model "$MODEL_NAME" --api "$PROTOCOL" \
+        --tokenizer-path "$tok" \
+        --url "$API_URL" --api-key "$API_KEY" \
+        --temperature "$TEMPERATURE" \
+        --headers Accept-Encoding=identity \
+        --parallel "$p" --number "$n" \
+        --dataset custom_multi_turn \
+        --dataset-path "$ds" \
+        --min-prompt-length 0 --max-prompt-length "$max_prompt_len" \
+        --max-tokens "$max_tokens" --multi-turn --max-turns "$max_turns" \
+        --warmup-num "$wn" \
+        --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
+        --outputs-dir "$out" --no-timestamp --no-test-connection \
+        2>&1 | tee "$out/run.log"
+
+    echo ""
+    echo "[done] 结果目录: $KIT_DIR/$out"
+
+    echo "[report] 重算缓存命中率（有明细则写回 summary，无明细沿用原生值）..."
+    python3 scripts/patch_cache_metrics.py --results-dir results \
+        --filter "perf-swe-${ts}" \
+        --write-back \
+        --out "$out/缓存命中率.csv" \
+        2>&1 | tail -5 || echo "[warn] 命中率重算失败，可手动运行: python3 scripts/patch_cache_metrics.py --write-back"
+    echo "[report] 生成性能测试报告 ..."
+    python3 scripts/gen_perf_dashboard.py \
+        --run-dir "$out" \
+        --title "${MODEL_NAME} SWE-smith 多轮压测报告 (${swe_split}, turns<=${max_turns})" \
+        --model "$MODEL_NAME" \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
+        --out "$out/性能测试报告.html" \
+        --summary-json "$out/perf_summary.json" \
+        2>&1 | tail -5 || echo "[warn] 报告生成失败，可手动运行: python3 scripts/gen_perf_dashboard.py --run-dir $out"
+    local xlsx_name
+    xlsx_name=$(perf_report_xlsx_name)
+    echo "[report] 生成 Excel 指标报告 ..."
+    python3 scripts/gen_report_from_db.py --results-dir results \
+        --filter "perf-swe-${ts}" \
+        ${MODEL_NAME:+--model "$MODEL_NAME"} \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
+        ${CLIENT:+--client "$CLIENT"} \
+        ${API_URL:+--api-url "$API_URL"} \
+        --no-tpm-html \
+        --out "$out/$xlsx_name" \
+        2>&1 | tail -3 || echo "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results --filter perf-swe-${ts}"
+    echo "[report] 📄 报告(HTML): $out/性能测试报告.html"
+    echo "[report] 📊 报告(Excel): $out/$xlsx_name"
+    echo "[report] 📋 摘要(JSON): $out/perf_summary.json"
+}
+
 cmd_report() {
     # 手动补报告：参数直接透传给 gen_perf_dashboard.py
     # 例: bash run.sh report --run-dir results/perf-1k-20260831-2143 --model glm-5.3-flash
@@ -884,6 +1175,12 @@ main() {
         check)     cmd_check ;;
         bench)     cmd_bench "$@" ;;
         bench-all) cmd_bench_all "$@" ;;
+        bench-swe) cmd_bench_swe "$@" ;;
+        scenario)  cmd_bench_scenario "$@" ;;
+        scenarios) cmd_scenarios ;;
+        chat)      cmd_bench_scenario chat "$@" ;;
+        code)      cmd_bench_scenario code "$@" ;;
+        agent)     cmd_bench_scenario agent "$@" ;;
         report)    cmd_report "$@" ;;
         revenue)   cmd_revenue "$@" ;;
         *) sed -n '2,25p' "$0" | grep -E '^# '; exit 0 ;;

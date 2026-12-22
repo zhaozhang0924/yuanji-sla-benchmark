@@ -14,6 +14,9 @@ thvv/perf/results/
 # 由 CLS 线上流量派生的压测数据集（含脱敏后的线上内容，不入库）
 # 重建：scripts/cls_pull.py → scripts/build_hot_dataset.py --pool-jsonl ...
 thvv/perf/datasets_hot/
+# SWE-smith 采样集与 chat/code/agent 场景多轮数据集（可由脚本按需自动重建，不入普通 Git）
+thvv/perf/datasets_swe/
+thvv/perf/datasets_scenario/
 thvv/cache/results/
 thvv/cache/reports/
 thvv/cache/cache_store/

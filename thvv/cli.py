@@ -51,6 +51,18 @@ _PERF_FLAG_TO_ENV: Dict[str, str] = {
     "--tpm-budget": "TPM_BUDGET",
     "--region": "REGION",
     "--tokenizer-source": "TOKENIZER_SOURCE",
+    # 场景化高缓存命中 (>90%) 多轮压测参数 (perf chat/code/agent/scenario)
+    "--init-ctx": "INIT_CTX",
+    "--delta-tokens": "DELTA_TOKENS",
+    "--target-kv": "TARGET_KV",
+    # SWE-smith 多轮压测参数 (perf bench-swe)
+    "--max-turns": "MAX_TURNS",
+    "--max-tokens": "MAX_TOKENS",
+    "--max-prompt-len": "MAX_PROMPT_LEN",
+    "--swe-split": "SWE_SPLIT",
+    "--swe-count": "SWE_COUNT",
+    "--swe-warmup-num": "SWE_WARMUP_NUM",
+    "--dataset-path": "SWE_DATASET_PATH",
     # 收益成本与保本折数测算参数（设置后压测报告自动附带收益矩阵）
     "--monthly-cost": "MONTHLY_COST",
     "--gpu-hourly-usd": "GPU_HOURLY_USD",
@@ -157,7 +169,7 @@ def _run_subcommand(cmd: str, args: List[str]) -> int:
     if cmd == "perf":
         args, extra_env = _extract_perf_flags(args)
         if args:
-            if args[0] in ("bench", "bench-all", "report", "check", "revenue"):
+            if args[0] in ("bench", "bench-all", "bench-swe", "scenario", "scenarios", "chat", "code", "agent", "report", "check", "revenue"):
                 pass
             elif args[0] == "all":
                 args = ["bench-all"] + args[1:]
@@ -187,6 +199,10 @@ def _help() -> int:
                  --api-key sk-xxx --model deepseek-v4.1-flash
                yuanji-bench-bg start perf bench-all --url ... --api-key ... --model ...
                yuanji-bench perf bench 1k 20 1 --url ... --api-key ... --model ...
+               yuanji-bench perf scenarios                      # 查看 chat/code/agent 场景默认参数与 KV 目标
+               yuanji-bench perf chat  [N] [P] --url ... --api-key ... --model ...   # 日常对话 (KV>90%)
+               yuanji-bench perf code  [N] [P] --url ... --api-key ... --model ...   # 编码场景 (KV>90%)
+               yuanji-bench perf agent [N] [P] --url ... --api-key ... --model ...   # 工具 Agent (KV>90%)
                yuanji-bench perf report --run-dir thvv/perf/results/_group_<ts>
 
   3. eval      一键质量评测（18 个数据集，自动切入独立 evalscope==1.9.0 环境）
