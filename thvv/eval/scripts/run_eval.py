@@ -1604,6 +1604,11 @@ def _cleanup_redundant_artifacts(all_summaries):
     for s in all_summaries:
         if not s.get('success'):
             continue
+        # 存在跳过样本（如欠费/限流导致部分题未测完）时保留 predictions/ 和 reviews/，以便直接 --use_cache 续跑
+        if (s.get('skipped_count') or 0) > 0:
+            print(f"\n  💾 [{s.get('dataset', '?')}] 检测到 {s.get('skipped_count')} 条跳过样本，"
+                  f"保留 predictions/reviews 以便使用 --use_cache 断点续跑")
+            continue
         output_dir = s.get('output_dir', '')
         if not output_dir or not os.path.isdir(output_dir):
             continue
