@@ -552,11 +552,9 @@ def pre_check(args):
 # ---------------------------------------------------------------------------
 
 def get_max_tokens(model_name, thinking):
-    """根据模型名称和思考模式确定 max_tokens"""
-    model_lower = model_name.lower()
-    is_kimi = 'kimi' in model_lower
+    """根据模型名称和思考模式确定 max_tokens（开思考默认 64k=65536，可通过 --max_tokens 覆盖）"""
     if thinking:
-        return 98304 if is_kimi else 131072
+        return 65536
     return 16384
 
 
