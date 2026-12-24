@@ -552,9 +552,9 @@ def pre_check(args):
 # ---------------------------------------------------------------------------
 
 def get_max_tokens(model_name, thinking):
-    """根据模型名称和思考模式确定 max_tokens（开思考默认 256k=262144，可通过 --max_tokens 覆盖）"""
+    """根据模型名称和思考模式确定 max_tokens（开思考默认 512k=524288，可通过 --max_tokens 覆盖）"""
     if thinking:
-        return 262144
+        return 524288
     return 16384
 
 

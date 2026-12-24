@@ -47,7 +47,7 @@
 > - `repeats`：`aime25`/`aime26` = 16、`gpqa_diamond` = 3、`tau2_bench` = 5，其余 = 1
 > - 并发（`eval_batch_size`）：`arxivmath` = 15、`gpqa_diamond` = 25、`tau2_bench` = 30、`hle` = 60、`mmlu_pro` = 40、`simple_qa` = 35、`longbench_v2` = 10、`live_code_bench` = 15、`swe_bench_verified_mini_agentic` = 10
 > - 温度：所有数据集统一 **1.0**（与流水线一致；`--temperature` 可覆盖）
-> - 思考模式：默认开启（多模态数据集自动关闭），`max_tokens` 开思考默认 262144（256k，可通过 `--max_tokens` 覆盖）、关思考 16384、多模态 8192
+> - 思考模式：默认开启（多模态数据集自动关闭），`max_tokens` 开思考默认 524288（512k，可通过 `--max_tokens` 覆盖）、关思考 16384、多模态 8192
 | `math_vision` | MathVision 数学视觉推理【图像】 | 1 | ❌ | ❌ |
 | `hallusion_bench` | HallusionBench 幻觉检测（aAcc/qAcc/fAcc）【图像】 | 1 | ❌ | ❌ |
 
